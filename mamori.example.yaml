@@ -1,0 +1,30 @@
+# mamori の設定例
+listen_https: ":443"
+listen_http: ":80"
+redirect_https: true                 # HTTP は HTTPS へ（/.well-known/acme-challenge/ だけ後ろへ通す）
+tls_cert: /etc/letsencrypt/live/example.com/fullchain.pem
+tls_key: /etc/letsencrypt/live/example.com/privkey.pem
+
+admin_listen: "127.0.0.1:9900"       # Tailscale の IP にしてもよい。外には出さない
+
+mode: observe                        # 最初は observe（見るだけ）。確かめてから enforce
+
+sites:
+  - hosts: [example.com, www.example.com]
+    backend: http://127.0.0.1:8080   # nginx / Apache は 127.0.0.1:8080 で待ち受けるよう変える
+
+reject_unknown_host: true            # 知らない Host は 421 で断る
+allow_cidrs:                         # 点数をつけない相手（監視・社内）
+  - 127.0.0.0/8
+  - ::1/128
+  - 100.64.0.0/10                    # Tailscale
+
+block_score: 12                      # この点数以上で止める
+ban_after_blocks: 3                  # 10 分にこの回数止めたら IP ごと締め出す
+ban_minutes: 30
+min_chrome_major: 110                # これより古い Chrome は「とても古い」
+min_firefox_major: 100
+verify_good_bots: true               # Googlebot などを名乗る相手は逆引きで本物か確かめる
+security_headers: true
+max_body_mb: 50
+log_path: /var/log/mamori/decisions.jsonl

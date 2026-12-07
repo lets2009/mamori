@@ -1,0 +1,142 @@
+// mamori は nginx / Apache の前に立ち、怪しいリクエストだけを止める逆プロキシ。
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"mamori/internal/config"
+	"mamori/internal/detect"
+	"mamori/internal/proxy"
+)
+
+var version = "dev"
+
+func main() {
+	cfgPath := flag.String("config", "/etc/mamori/mamori.yaml", "設定ファイル")
+	check := flag.Bool("check", false, "設定ファイルを検査して終わる")
+	showVer := flag.Bool("version", false, "版を表示")
+	flag.Parse()
+	if *showVer {
+		fmt.Println("mamori", version)
+		return
+	}
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		log.Fatalf("設定: %v", err)
+	}
+	if *check {
+		fmt.Println("設定は正しく読めました")
+		return
+	}
+
+	var allow []*net.IPNet
+	for _, c := range cfg.AllowCIDRs {
+		_, n, _ := net.ParseCIDR(c)
+		allow = append(allow, n)
+	}
+	eng := detect.New(detect.Options{
+		BlockScore: cfg.BlockScore, BanAfterBlocks: cfg.BanAfterBlocks,
+		BanDuration: time.Duration(cfg.BanMinutes) * time.Minute, MinChromeMajor: cfg.MinChromeMajor,
+		MinFirefoxMajor: cfg.MinFirefoxMajor, VerifyGoodBots: cfg.VerifyGoodBots, AllowCIDRs: allow,
+	})
+	lg, err := proxy.OpenLogger(cfg.LogPath)
+	if err != nil {
+		log.Fatalf("記録ファイル: %v", err)
+	}
+	defer lg.Close()
+	reg := detect.NewTLSRegistry()
+	srv, err := proxy.New(cfg, eng, reg, lg)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	go eng.Run(ctx)
+
+	forget := func(c net.Conn, st http.ConnState) {
+		if st == http.StateClosed || st == http.StateHijacked {
+			reg.Forget(c.RemoteAddr().String())
+		}
+	}
+	newServer := func(addr string, h http.Handler) *http.Server {
+		return &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout: 120 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10,
+			ConnState: forget}
+	}
+
+	var servers []*http.Server
+	errc := make(chan error, 4)
+
+	if cfg.ListenHTTPS != "" {
+		cert, err := tls.LoadX509KeyPair(cfg.TLSCert, cfg.TLSKey)
+		if err != nil {
+			log.Fatalf("証明書: %v", err)
+		}
+		hs := newServer(cfg.ListenHTTPS, srv)
+		hs.TLSConfig = reg.Wrap(&tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}})
+		servers = append(servers, hs)
+		go func() { errc <- hs.ListenAndServeTLS("", "") }()
+		log.Printf("HTTPS 待ち受け %s", cfg.ListenHTTPS)
+	}
+	if cfg.ListenHTTP != "" {
+		var h http.Handler = srv
+		if cfg.RedirectHTTPS && cfg.ListenHTTPS != "" {
+			hosts := map[string]bool{}
+			for _, st := range cfg.Sites {
+				for _, x := range st.Hosts {
+					hosts[strings.ToLower(x)] = true
+				}
+			}
+			h = redirectHTTPS(srv, hosts)
+		}
+		hs := newServer(cfg.ListenHTTP, h)
+		servers = append(servers, hs)
+		go func() { errc <- hs.ListenAndServe() }()
+		log.Printf("HTTP 待ち受け %s", cfg.ListenHTTP)
+	}
+	if cfg.AdminListen != "" {
+		as := &http.Server{Addr: cfg.AdminListen, Handler: proxy.AdminHandler(srv, eng), ReadHeaderTimeout: 10 * time.Second}
+		servers = append(servers, as)
+		go func() { errc <- as.ListenAndServe() }()
+		log.Printf("管理画面 http://%s/", cfg.AdminListen)
+	}
+	log.Printf("mamori %s 起動（動作: %s）", version, cfg.Mode)
+
+	select {
+	case <-ctx.Done():
+	case err := <-errc:
+		if !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("停止: %v", err)
+		}
+	}
+	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for _, s := range servers {
+		s.Shutdown(sctx)
+	}
+	os.Exit(0)
+}
+
+// redirectHTTPS は証明書の更新（/.well-known/acme-challenge/）だけ通し、ほかは HTTPS へ移す。
+func redirectHTTPS(next http.Handler, hosts map[string]bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/.well-known/acme-challenge/") || !hosts[detect.StripPort(r.Host)] {
+			next.ServeHTTP(w, r)
+			return
+		}
+		http.Redirect(w, r, "https://"+detect.StripPort(r.Host)+r.URL.RequestURI(), http.StatusMovedPermanently)
+	})
+}

@@ -1,0 +1,308 @@
+// Package detect は「人がブラウザで見ているとは思えない」リクエストを点数で見分ける。
+//
+// 見る観点は 2 つ。
+//  1. 見た目（Static）：HTTP としては正しいが、名乗っているブラウザなら必ず付けるはずの
+//     ヘッダーが無い、TLS の癖が違う、など。
+//  2. 振る舞い（Behavior）：こちらが送った HTML に載っていない URL ばかりに来る、
+//     存在しない URL を続けて叩く、人では無理な速さ、など。相手ごとに積み上げる。
+package detect
+
+import (
+	"context"
+	"math"
+	"net"
+	"net/http"
+	"net/url"
+	"time"
+)
+
+type Options struct {
+	BlockScore      int
+	BanAfterBlocks  int
+	BanDuration     time.Duration
+	MinChromeMajor  int
+	MinFirefoxMajor int
+	VerifyGoodBots  bool
+	AllowCIDRs      []*net.IPNet
+	Resolver        Resolver
+	MaxClients      int
+}
+
+type Decision struct {
+	Static      int      `json:"static"`
+	Behavior    int      `json:"behavior"`
+	Total       int      `json:"total"`
+	Signals     []Signal `json:"signals,omitempty"`
+	Block       bool     `json:"block"`
+	Banned      bool     `json:"banned"`
+	NewBan      bool     `json:"new_ban,omitempty"`
+	Allowlisted bool     `json:"allowlisted,omitempty"`
+	VerifiedBot bool     `json:"verified_bot,omitempty"`
+}
+
+type Input struct {
+	R    *http.Request
+	IP   string
+	Host string // 小文字・ポートなし
+	TLS  *TLSInfo
+}
+
+type Engine struct {
+	opt   Options
+	store *Store
+	known *Known
+	bots  *BotVerifier
+	now   func() time.Time
+}
+
+func New(opt Options) *Engine {
+	if opt.MaxClients == 0 {
+		opt.MaxClients = 200000
+	}
+	return &Engine{opt: opt, store: NewStore(opt.MaxClients), known: NewKnown(),
+		bots: NewBotVerifier(opt.Resolver), now: time.Now}
+}
+
+// Run は古い状態の掃除を定期的に行う。
+func (e *Engine) Run(ctx context.Context) {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			e.store.Sweep(e.now())
+		}
+	}
+}
+
+func (e *Engine) allowlisted(ip string) bool {
+	p := net.ParseIP(ip)
+	if p == nil {
+		return false
+	}
+	for _, n := range e.opt.AllowCIDRs {
+		if n.Contains(p) {
+			return true
+		}
+	}
+	return false
+}
+
+// Evaluate はリクエストを転送する前に点数をつける。
+// 返した *Client は応答後の Observe に渡す（nil のときは呼ばなくてよい）。
+func (e *Engine) Evaluate(in Input) (Decision, *Client) {
+	now := e.now()
+	r := in.R
+	if e.allowlisted(in.IP) {
+		return Decision{Allowlisted: true}, nil
+	}
+	if _, banned := e.store.BannedUntil(in.IP, now); banned {
+		return Decision{Banned: true, Block: true}, nil
+	}
+
+	uaStr := r.UserAgent()
+	c := e.store.Get(in.IP, uaStr, now)
+	path := r.URL.Path
+	if path == "" {
+		path = "/"
+	}
+
+	if sfx := ClaimedGoodBot(uaStr); sfx != nil && e.opt.VerifyGoodBots {
+		if e.bots.Verify(in.IP, sfx, now) {
+			c.mu.Lock()
+			c.lastSeen = now
+			c.mu.Unlock()
+			return Decision{VerifiedBot: true}, c
+		}
+		d := Decision{Signals: []Signal{{"fake_good_bot", 20, Static}}}
+		return e.finish(c, d, now, 20, 0, in.IP), c
+	}
+
+	ua := ParseUA(uaStr)
+	sig := staticSignals(r, ua, in.TLS, e.opt.MinChromeMajor, e.opt.MinFirefoxMajor)
+
+	c.mu.Lock()
+	sig = append(sig, e.behaviorSignals(c, in, path, now)...)
+	c.mu.Unlock()
+
+	var st, bh int
+	for _, s := range sig {
+		if s.Kind == Static {
+			st += s.Score
+		} else {
+			bh += s.Score
+		}
+	}
+	return e.finish(c, Decision{Signals: sig}, now, st, bh, in.IP), c
+}
+
+func (e *Engine) finish(c *Client, d Decision, now time.Time, static, reqBehavior int, ip string) Decision {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.behaviorAt.IsZero() {
+		c.behavior *= math.Pow(0.5, now.Sub(c.behaviorAt).Seconds()/behaviorHalf.Seconds())
+	}
+	c.behavior += float64(reqBehavior)
+	c.behaviorAt = now
+	c.lastSeen = now
+
+	d.Static = static
+	d.Behavior = int(math.Round(c.behavior))
+	d.Total = d.Static + d.Behavior
+	d.Block = d.Total >= e.opt.BlockScore
+	if d.Block && e.opt.BanAfterBlocks > 0 {
+		kept := c.blocks[:0]
+		for _, t := range c.blocks {
+			if now.Sub(t) < blockMemory {
+				kept = append(kept, t)
+			}
+		}
+		c.blocks = append(kept, now)
+		if len(c.blocks) >= e.opt.BanAfterBlocks {
+			e.store.Ban(ip, now.Add(e.opt.BanDuration))
+			c.blocks = c.blocks[:0]
+			d.NewBan = true
+		}
+	}
+	return d
+}
+
+// behaviorSignals は相手のこれまでの動きを見る（c.mu を持った状態で呼ぶ）。
+func (e *Engine) behaviorSignals(c *Client, in Input, path string, now time.Time) []Signal {
+	r := in.R
+	var s []Signal
+	add := func(name string, score int) { s = append(s, Signal{name, score, Behavior}) }
+
+	switch {
+	case r.Method == "TRACE" || r.Method == "TRACK" || r.Method == "DEBUG" || r.Method == "CONNECT":
+		add("bad_method", 20)
+	case !standardMethods[r.Method]:
+		add("odd_method", 6)
+	}
+
+	known := e.known.Has(in.Host, path)
+	if IsHardProbe(path) {
+		add("probe_path", 10)
+	} else if hasPrefixFold(path, softProbes) && !known {
+		add("admin_probe", 6)
+	}
+	if hasInjection(r) {
+		add("injection", 8)
+	}
+
+	nav := isNavigation(r)
+	hadHistory := len(c.recent) > 0
+	key := in.Host + path
+	_, linked := c.linked[key]
+	unlinked := nav && !linked && !known && !isEntryPath(path)
+
+	// 見ていないページから来たと名乗る（Referer の偽装）
+	if ref := r.Referer(); ref != "" && hadHistory {
+		if u, err := url.Parse(ref); err == nil && sameHost(u.Host, in.Host) {
+			rp := u.Path
+			if rp == "" {
+				rp = "/"
+			}
+			_, seen := c.requested[in.Host+rp]
+			if !seen && !e.known.Has(in.Host, rp) && !isEntryPath(rp) {
+				add("referer_unseen", 2)
+			}
+		}
+	}
+
+	// ページを一度も見ずに、Cookie も Referer も無くいきなり送信
+	if r.Method == "POST" && c.htmlPages == 0 && r.Header.Get("Cookie") == "" && r.Referer() == "" {
+		add("post_cold", 4)
+	}
+
+	if nav {
+		// HTML ページだけ大量に取り、画像・CSS・JS を一切取らない
+		if c.htmlPages >= 15 && c.subres == 0 {
+			s = append(s, Signal{"no_subresources", 2, Static})
+		}
+	} else {
+		c.subres++
+	}
+
+	if len(c.requested) > maxLinked {
+		clear(c.requested)
+	}
+	c.requested[key] = struct{}{}
+	c.recent = append(c.recent, reqRec{at: now, path: path, nav: nav, unlinked: unlinked})
+	if len(c.recent) > windowSize {
+		c.recent = c.recent[len(c.recent)-windowSize:]
+	}
+
+	var nUnlinked, n404, fast int
+	for _, rr := range c.recent {
+		if rr.unlinked {
+			nUnlinked++
+		}
+		if rr.status == 404 || rr.status == 405 || rr.status == 400 {
+			n404++
+		}
+		if rr.nav && now.Sub(rr.at) < 10*time.Second {
+			fast++
+		}
+	}
+	if unlinked {
+		switch {
+		case nUnlinked >= 8:
+			add("wander_many", 6)
+		case nUnlinked >= 4:
+			add("wander", 3)
+		}
+	}
+	switch {
+	case n404 >= 10:
+		add("many_404_heavy", 5)
+	case n404 >= 5:
+		add("many_404", 3)
+	}
+	// リンクをまとめて新しいタブで開く人もいるので、10 秒で 20 ページ（窓いっぱい）からにする
+	if fast >= windowSize {
+		add("too_fast", 3)
+	}
+	return s
+}
+
+// Observe は応答を見てから、相手に見せたリンクと応答の状態を覚える。
+func (e *Engine) Observe(c *Client, host, path string, status int, isHTML bool, links []string, total int) {
+	if path == "" {
+		path = "/"
+	}
+	c.mu.Lock()
+	for i := len(c.recent) - 1; i >= 0; i-- {
+		if c.recent[i].path == path && c.recent[i].status == 0 {
+			c.recent[i].status = status
+			break
+		}
+	}
+	if isHTML && status == 200 {
+		c.htmlPages++
+		for _, l := range links {
+			c.addLinked(host + l)
+		}
+	}
+	hash := c.keyHash
+	c.mu.Unlock()
+
+	for _, l := range links {
+		e.known.MarkLinked(host, l)
+	}
+	if status >= 200 && status < 400 && total < e.opt.BlockScore/2 && !IsHardProbe(path) {
+		e.known.MarkServed(host, path, hash)
+	}
+}
+
+type Stats struct {
+	Clients    int                  `json:"clients"`
+	KnownPaths int                  `json:"known_paths"`
+	Bans       map[string]time.Time `json:"bans"`
+}
+
+func (e *Engine) Stats() Stats {
+	return Stats{Clients: e.store.Len(), KnownPaths: e.known.Len(), Bans: e.store.Bans(e.now())}
+}

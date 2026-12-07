@@ -1,0 +1,271 @@
+// Package proxy は前に立つ逆プロキシ本体。検査して、通すものだけ後ろの nginx / Apache に渡す。
+package proxy
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"strings"
+	"time"
+
+	"mamori/internal/config"
+	"mamori/internal/detect"
+)
+
+const maxHTMLScan = 2 << 20 // リンクを読む HTML の上限（2MB）
+
+type Server struct {
+	cfg     *config.Config
+	engine  *detect.Engine
+	tlsReg  *detect.TLSRegistry
+	sites   map[string]*httputil.ReverseProxy
+	log     *Logger
+	stats   *Stats
+	enforce bool
+}
+
+type ctxKey struct{}
+
+type reqCtx struct {
+	client *detect.Client
+	host   string
+	path   string
+	total  int
+	tls    bool
+}
+
+func New(cfg *config.Config, eng *detect.Engine, reg *detect.TLSRegistry, lg *Logger) (*Server, error) {
+	s := &Server{cfg: cfg, engine: eng, tlsReg: reg, sites: map[string]*httputil.ReverseProxy{},
+		log: lg, stats: NewStats(), enforce: cfg.Mode == "enforce"}
+	for _, site := range cfg.Sites {
+		target, err := url.Parse(site.Backend)
+		if err != nil {
+			return nil, err
+		}
+		rp := &httputil.ReverseProxy{
+			Rewrite:        func(pr *httputil.ProxyRequest) { s.rewrite(pr, target) },
+			ModifyResponse: s.modifyResponse,
+			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+				log.Printf("転送先エラー %s %s: %v", r.Host, r.URL.Path, err)
+				w.WriteHeader(http.StatusBadGateway)
+			},
+		}
+		for _, h := range site.Hosts {
+			s.sites[strings.ToLower(h)] = rp
+		}
+	}
+	return s, nil
+}
+
+func (s *Server) Stats() *Stats { return s.stats }
+
+// 外から届いたら捨てるヘッダー。後ろのアプリが「信頼できる転送元が付けた」と誤解しやすいもの。
+var spoofableHeaders = []string{
+	"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Port",
+	"X-Forwarded-Server", "X-Forwarded-Prefix", "X-Real-Ip", "X-Client-Ip", "Client-Ip", "True-Client-Ip",
+	"X-Cluster-Client-Ip", "X-Original-Url", "X-Rewrite-Url", "X-Original-Host", "X-Host", "X-Http-Method-Override",
+	"X-Http-Method", "X-Method-Override", "Cf-Connecting-Ip", "Fastly-Client-Ip",
+}
+
+func (s *Server) rewrite(pr *httputil.ProxyRequest, target *url.URL) {
+	for _, h := range spoofableHeaders {
+		pr.Out.Header.Del(h)
+	}
+	pr.SetURL(target)
+	pr.Out.Host = pr.In.Host // 後ろのバーチャルホストはそのまま
+	pr.SetXForwarded()
+	ip, _, _ := net.SplitHostPort(pr.In.RemoteAddr)
+	pr.Out.Header.Set("X-Real-IP", ip)
+	// リンクを読むため、圧縮は gzip だけにしてもらう（br などは読めない）
+	if ae := pr.In.Header.Get("Accept-Encoding"); strings.Contains(strings.ToLower(ae), "gzip") {
+		pr.Out.Header.Set("Accept-Encoding", "gzip")
+	} else {
+		pr.Out.Header.Del("Accept-Encoding")
+	}
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	host := detect.StripPort(r.Host)
+	rp := s.sites[host]
+	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+	if rp == nil {
+		s.stats.Add("unknown_host", false, false)
+		s.log.Write(Entry{Time: start, IP: ip, Host: r.Host, Method: r.Method, Path: r.URL.Path,
+			UA: r.UserAgent(), Action: "reject_host", Status: http.StatusMisdirectedRequest})
+		if s.cfg.RejectUnknownHost {
+			w.Header().Set("Connection", "close")
+			http.Error(w, "unknown host", http.StatusMisdirectedRequest)
+			return
+		}
+		for _, p := range s.sites { // 拒否しない設定なら最初のサイトへ
+			rp = p
+			break
+		}
+	}
+
+	var tinfo *detect.TLSInfo
+	if r.TLS != nil {
+		tinfo = s.tlsReg.Get(r.RemoteAddr)
+	}
+	d, client := s.engine.Evaluate(detect.Input{R: r, IP: ip, Host: host, TLS: tinfo})
+
+	action := "allow"
+	switch {
+	case d.Block && s.enforce && d.Banned:
+		action = "banned"
+	case d.Block && s.enforce:
+		action = "block"
+	case d.Block:
+		action = "would_block"
+	}
+	if d.NewBan {
+		log.Printf("締め出し: %s（%d 分）", ip, s.cfg.BanMinutes)
+	}
+
+	entry := Entry{Time: start, IP: ip, Host: host, Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery,
+		UA: r.UserAgent(), Score: d.Total, Static: d.Static, Behavior: d.Behavior, Signals: d.Signals,
+		Action: action, NewBan: d.NewBan, Proto: r.Proto}
+	if action == "block" || action == "banned" {
+		entry.ID = newID()
+		entry.Status = http.StatusForbidden
+		s.stats.Add(action, true, d.NewBan)
+		s.stats.AddSignals(d.Signals)
+		s.stats.Recent(entry)
+		s.log.Write(entry)
+		blockPage(w, entry.ID)
+		return
+	}
+
+	if s.cfg.MaxBodyMB > 0 && r.Body != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, int64(s.cfg.MaxBodyMB)<<20)
+	}
+	rc := &reqCtx{client: client, host: host, path: r.URL.Path, total: d.Total, tls: r.TLS != nil}
+	rec := &statusRecorder{ResponseWriter: w, status: 200}
+	rp.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), ctxKey{}, rc)))
+
+	entry.Status = rec.status
+	s.stats.Add(action, false, d.NewBan)
+	if d.Total > 0 || action != "allow" {
+		s.stats.AddSignals(d.Signals)
+		s.stats.Recent(entry)
+		s.log.Write(entry)
+	}
+}
+
+func (s *Server) modifyResponse(resp *http.Response) error {
+	h := resp.Header
+	h.Del("X-Powered-By")
+	h.Del("Server")
+	rc, _ := resp.Request.Context().Value(ctxKey{}).(*reqCtx)
+	if s.cfg.SecurityHeaders {
+		setIfMissing(h, "X-Content-Type-Options", "nosniff")
+		setIfMissing(h, "Referrer-Policy", "strict-origin-when-cross-origin")
+		if rc != nil && rc.tls {
+			setIfMissing(h, "Strict-Transport-Security", "max-age=31536000")
+		}
+	}
+	if rc == nil || rc.client == nil {
+		return nil
+	}
+	isHTML := resp.StatusCode == 200 && strings.HasPrefix(strings.ToLower(h.Get("Content-Type")), "text/html")
+	var links []string
+	if isHTML {
+		links = s.extractLinks(resp, rc)
+	}
+	s.engine.Observe(rc.client, rc.host, rc.path, resp.StatusCode, isHTML, links, rc.total)
+	return nil
+}
+
+type readCloser struct {
+	io.Reader
+	io.Closer
+}
+
+// extractLinks は応答の HTML を読み（中身は変えずにそのまま返す）、載っているリンクを取り出す。
+func (s *Server) extractLinks(resp *http.Response, rc *reqCtx) []string {
+	ce := strings.ToLower(resp.Header.Get("Content-Encoding"))
+	if ce != "" && ce != "gzip" && ce != "identity" {
+		return nil
+	}
+	orig := resp.Body
+	buf, err := io.ReadAll(io.LimitReader(orig, maxHTMLScan+1))
+	resp.Body = readCloser{io.MultiReader(bytes.NewReader(buf), orig), orig}
+	if err != nil || len(buf) > maxHTMLScan {
+		return nil
+	}
+	data := buf
+	if ce == "gzip" {
+		zr, err := gzip.NewReader(bytes.NewReader(buf))
+		if err != nil {
+			return nil
+		}
+		data, _ = io.ReadAll(io.LimitReader(zr, 4*maxHTMLScan))
+	}
+	scheme := "http"
+	if rc.tls {
+		scheme = "https"
+	}
+	base := &url.URL{Scheme: scheme, Host: rc.host, Path: rc.path}
+	return detect.ExtractLinks(data, base)
+}
+
+func setIfMissing(h http.Header, k, v string) {
+	if h.Get(k) == "" {
+		h.Set(k, v)
+	}
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+	wrote  bool
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	if !r.wrote {
+		r.status = code
+		r.wrote = true
+	}
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Write(b []byte) (int, error) {
+	r.wrote = true
+	return r.ResponseWriter.Write(b)
+}
+
+func (r *statusRecorder) Flush() {
+	if f, ok := r.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
+func newID() string {
+	b := make([]byte, 6)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func blockPage(w http.ResponseWriter, id string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusForbidden)
+	fmt.Fprintf(w, `<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>アクセスできません</title><body style="font-family:sans-serif;max-width:36em;margin:3em auto;padding:0 1em;line-height:1.7">
+<h1 style="font-size:1.3em">アクセスできません</h1>
+<p>安全のため、このアクセスを止めました。普通にご覧になっていてこの画面が出た場合は、お手数ですがサイトの管理者に次の番号をお知らせください。</p>
+<p style="font-size:1.2em"><code>%s</code></p>
+<p style="color:#666;font-size:.9em">Access was blocked for security reasons. Reference: %s</p></body></html>`, id, id)
+}
