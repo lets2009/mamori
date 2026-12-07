@@ -33,7 +33,8 @@ log_path: /var/log/mamori/decisions.jsonl
 vaccines:
   wp-xmlrpc-multicall: observe
 vaccine_dir: /etc/mamori/vaccines.d   # 新しい穴のワクチンはここに YAML を置いて再起動
-body_scan_kb: 256                     # 本文を見るワクチンが読む先頭の大きさ
+body_scan_kb: 1024                    # 本文を見るワクチンが読む先頭の大きさ（Next.js の上限 1MB に合わせる）
+state_path: /var/lib/mamori/state.json # 管理画面で切り替えたものの保存先
 
 # ログインの総当たり対策
 login_paths: [/login, /wp-login.php]

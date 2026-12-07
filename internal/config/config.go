@@ -41,6 +41,7 @@ type Config struct {
 	SecurityHeaders   bool     `yaml:"security_headers"`
 	MaxBodyMB         int      `yaml:"max_body_mb"`
 	LogPath           string   `yaml:"log_path"`
+	StatePath         string   `yaml:"state_path"` // 管理画面で変えた設定の保存先（既定は設定ファイルの隣）
 
 	// 決まり・ワクチン
 	Rules      []*rules.Rule     `yaml:"rules"`

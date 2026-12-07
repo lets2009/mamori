@@ -283,6 +283,14 @@ type Rule struct {
 
 	vaccine bool
 	hits    atomic.Int64
+	cur     atomic.Value // 今の効き方（管理画面から変えられる）。Action は設定ファイルの値
+}
+
+func (r *Rule) act() Action {
+	if a, ok := r.cur.Load().(Action); ok {
+		return a
+	}
+	return r.Action
 }
 
 func (r *Rule) prepare() error {
@@ -298,6 +306,7 @@ func (r *Rule) prepare() error {
 	if r.Cond.empty() && len(r.Any) == 0 {
 		return fmt.Errorf("%s: 条件が 1 つもありません", r.label())
 	}
+	r.cur.Store(r.Action)
 	if err := r.Cond.compile(); err != nil {
 		return fmt.Errorf("%s: %w", r.label(), err)
 	}
@@ -462,7 +471,7 @@ func New(user []*Rule, overrides map[string]string, dir string) (*Set, error) {
 		return a.Published > b.Published || a.Published == b.Published && a.ID < b.ID
 	})
 	for _, r := range append(slices.Clone(s.user), s.vaccines...) {
-		if r.Action != Off && r.needsBody() {
+		if r.needsBody() { // 管理画面で入れ直すこともあるので、切ってあっても本文は読む
 			s.needBody = true
 		}
 	}
@@ -477,28 +486,28 @@ func (s *Set) NeedsBody(r *http.Request) bool {
 	return r.Method == "POST" || r.Method == "PUT" || r.Method == "PATCH"
 }
 
-func hitOf(r *Rule) Hit {
+func hitOf(r *Rule, a Action) Hit {
 	sc := r.Score
-	if r.Action == Block && sc == 0 {
+	if a == Block && sc == 0 {
 		sc = 20
 	}
-	if r.Action == Observe {
+	if a == Observe {
 		sc = 0
 	}
-	return Hit{ID: r.ID, Name: r.Name, Action: r.Action, Score: sc, Vaccine: r.vaccine}
+	return Hit{ID: r.ID, Name: r.Name, Action: a, Score: sc, Vaccine: r.vaccine}
 }
 
 // Check は決まり→ワクチンの順に照合する。
 func (s *Set) Check(q *Req) Result {
 	var res Result
 	for _, r := range s.user {
-		if r.Action == Off || !r.match(q) {
+		if r.act() == Off || !r.match(q) {
 			continue
 		}
 		r.hits.Add(1)
-		h := hitOf(r)
+		h := hitOf(r, r.act())
 		res.Hits = append(res.Hits, h)
-		switch r.Action {
+		switch r.act() {
 		case Allow:
 			res.Allow = true
 			return res
@@ -508,12 +517,12 @@ func (s *Set) Check(q *Req) Result {
 		}
 	}
 	for _, r := range s.vaccines {
-		if r.Action == Off || !r.match(q) {
+		if r.act() == Off || !r.match(q) {
 			continue
 		}
 		r.hits.Add(1)
-		res.Hits = append(res.Hits, hitOf(r))
-		if r.Action == Block {
+		res.Hits = append(res.Hits, hitOf(r, r.act()))
+		if r.act() == Block {
 			res.Block = true
 			return res
 		}
@@ -529,16 +538,67 @@ type Info struct {
 	Published string   `json:"published,omitempty"`
 	Reference string   `json:"reference,omitempty"`
 	Note      string   `json:"note,omitempty"`
-	Action    Action   `json:"action"`
+	Action    Action   `json:"action"`     // 今の効き方
+	Config    Action   `json:"configured"` // 設定ファイル（または組み込み）の効き方
+	Choices   []Action `json:"choices"`    // 管理画面で選べる効き方
 	Hits      int64    `json:"hits"`
+}
+
+// choices は管理画面で選べる効き方。ワクチンは止める・見るだけ・切る、
+// 決まりは設定ファイルの効き方・見るだけ・切る。
+func (r *Rule) choices() []Action {
+	if r.vaccine {
+		return []Action{Block, Observe, Off}
+	}
+	out := []Action{r.Action}
+	for _, a := range []Action{Observe, Off} {
+		if a != r.Action {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 func infos(rs []*Rule) []Info {
 	out := make([]Info, 0, len(rs))
 	for _, r := range rs {
-		out = append(out, Info{r.ID, r.Name, r.CVE, r.Published, r.Reference, r.Note, r.Action, r.hits.Load()})
+		out = append(out, Info{r.ID, r.Name, r.CVE, r.Published, r.Reference, r.Note, r.act(), r.Action, r.choices(), r.hits.Load()})
 	}
 	return out
+}
+
+// SetAction は管理画面からワクチン・決まりの効き方を変える。
+func (s *Set) SetAction(vaccine bool, id string, a Action) error {
+	list := s.user
+	if vaccine {
+		list = s.vaccines
+	}
+	for _, r := range list {
+		if r.ID != id {
+			continue
+		}
+		if !slices.Contains(r.choices(), a) {
+			return fmt.Errorf("%s には %q を選べません", id, a)
+		}
+		r.cur.Store(a)
+		return nil
+	}
+	return fmt.Errorf("%q が見つかりません", id)
+}
+
+// Overrides は設定ファイルと違う効き方になっているものだけを返す（保存用）。
+func (s *Set) Overrides(vaccine bool) map[string]Action {
+	list := s.user
+	if vaccine {
+		list = s.vaccines
+	}
+	m := map[string]Action{}
+	for _, r := range list {
+		if a := r.act(); a != r.Action {
+			m[r.ID] = a
+		}
+	}
+	return m
 }
 
 func (s *Set) Vaccines() []Info { return infos(s.vaccines) }

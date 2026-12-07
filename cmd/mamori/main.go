@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -58,11 +59,15 @@ func main() {
 		_, n, _ := net.ParseCIDR(c)
 		allow = append(allow, n)
 	}
+	sw := detect.NewSwitches()
+	sw.SecurityHeaders.Store(cfg.SecurityHeaders)
+	sw.RejectHost.Store(cfg.RejectUnknownHost)
 	eng := detect.New(detect.Options{
 		BlockScore: cfg.BlockScore, BanAfterBlocks: cfg.BanAfterBlocks,
 		BanDuration: time.Duration(cfg.BanMinutes) * time.Minute, MinChromeMajor: cfg.MinChromeMajor,
 		MinFirefoxMajor: cfg.MinFirefoxMajor, VerifyGoodBots: cfg.VerifyGoodBots, AllowCIDRs: allow,
 		LoginPaths: cfg.LoginPaths, LoginMaxPer10Min: cfg.LoginMaxPer10Min, LoginSurgePerMin: cfg.LoginSurgePerMin,
+		Switches: sw,
 	})
 	lg, err := proxy.OpenLogger(cfg.LogPath)
 	if err != nil {
@@ -70,9 +75,19 @@ func main() {
 	}
 	defer lg.Close()
 	reg := detect.NewTLSRegistry()
-	srv, err := proxy.New(cfg, eng, set, reg, lg)
+	srv, err := proxy.New(cfg, eng, set, sw, reg, lg)
 	if err != nil {
 		log.Fatal(err)
+	}
+	statePath := cfg.StatePath
+	if statePath == "" {
+		statePath = filepath.Join(filepath.Dir(*cfgPath), "mamori-state.json")
+	}
+	if statePath == "-" { // 保存しない
+		statePath = ""
+	}
+	if err := srv.LoadState(statePath); err != nil {
+		log.Fatalf("管理画面の設定: %v", err)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -126,7 +141,7 @@ func main() {
 		go func() { errc <- as.ListenAndServe() }()
 		log.Printf("管理画面 http://%s/", cfg.AdminListen)
 	}
-	log.Printf("mamori %s 起動（動作: %s）", version, cfg.Mode)
+	log.Printf("mamori %s 起動（動作: %s）", version, srv.Mode())
 
 	select {
 	case <-ctx.Done():

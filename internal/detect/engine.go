@@ -32,6 +32,8 @@ type Options struct {
 	LoginPaths       []string
 	LoginMaxPer10Min int
 	LoginSurgePerMin int
+	// Switches は管理画面から入れたり切ったりする守り（nil ならすべて入）
+	Switches *Switches
 }
 
 type Decision struct {
@@ -91,6 +93,9 @@ func (l *loginCounter) add(now time.Time) int {
 func New(opt Options) *Engine {
 	if opt.MaxClients == 0 {
 		opt.MaxClients = 200000
+	}
+	if opt.Switches == nil {
+		opt.Switches = NewSwitches()
 	}
 	return &Engine{opt: opt, store: NewStore(opt.MaxClients), known: NewKnown(),
 		bots: NewBotVerifier(opt.Resolver), now: time.Now}
@@ -159,6 +164,7 @@ func (e *Engine) Evaluate(in Input) (Decision, *Client) {
 	c.mu.Lock()
 	sig = append(sig, e.behaviorSignals(c, in, path, now)...)
 	c.mu.Unlock()
+	sig = e.filterBySwitch(sig)
 	for _, x := range in.Extra {
 		x.Kind = Behavior
 		sig = append(sig, x)
@@ -173,6 +179,42 @@ func (e *Engine) Evaluate(in Input) (Decision, *Client) {
 		}
 	}
 	return e.finish(c, Decision{Signals: sig}, now, st, bh, in.IP, in.ForceBlock), c
+}
+
+// signalGroup は理由がどの守り（Switches）に属するか。
+var signalGroup = map[string]string{
+	"bad_method": "attack", "odd_method": "attack", "probe_path": "attack", "admin_probe": "attack", "injection": "attack",
+	"referer_unseen": "wander", "post_cold": "wander", "no_subresources": "wander", "wander": "wander", "wander_many": "wander",
+	"many_404": "wander", "many_404_heavy": "wander", "too_fast": "wander",
+	"login_cold": "login", "login_cold_surge": "login", "login_rate": "login",
+}
+
+// filterBySwitch は切ってある守りの理由を外す。状態（見せたリンクなど）は切っていても覚え続けるので、
+// 入れ直したときにすぐ正しく効く。
+func (e *Engine) filterBySwitch(sig []Signal) []Signal {
+	sw := e.opt.Switches
+	out := sig[:0]
+	for _, x := range sig {
+		g := signalGroup[x.Name]
+		if g == "" && x.Kind == Static {
+			g = "browser"
+		}
+		on := true
+		switch g {
+		case "browser":
+			on = sw.Browser.Load()
+		case "wander":
+			on = sw.Wander.Load()
+		case "attack":
+			on = sw.Attack.Load()
+		case "login":
+			on = sw.Login.Load()
+		}
+		if on {
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 func sumScore(s []Signal) int {

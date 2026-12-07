@@ -15,6 +15,8 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"mamori/internal/config"
@@ -32,7 +34,20 @@ type Server struct {
 	sites   map[string]*httputil.ReverseProxy
 	log     *Logger
 	stats   *Stats
-	enforce bool
+	sw      *detect.Switches
+	enforce atomic.Bool
+
+	stateMu   sync.Mutex
+	statePath string
+	token     string // 管理画面の書き換え用（画面に埋め込む）
+}
+
+// Mode は今の動作（observe / enforce）。
+func (s *Server) Mode() string {
+	if s.enforce.Load() {
+		return "enforce"
+	}
+	return "observe"
 }
 
 type ctxKey struct{}
@@ -45,9 +60,10 @@ type reqCtx struct {
 	tls    bool
 }
 
-func New(cfg *config.Config, eng *detect.Engine, set *rules.Set, reg *detect.TLSRegistry, lg *Logger) (*Server, error) {
-	s := &Server{cfg: cfg, engine: eng, rules: set, tlsReg: reg, sites: map[string]*httputil.ReverseProxy{},
-		log: lg, stats: NewStats(), enforce: cfg.Mode == "enforce"}
+func New(cfg *config.Config, eng *detect.Engine, set *rules.Set, sw *detect.Switches, reg *detect.TLSRegistry, lg *Logger) (*Server, error) {
+	s := &Server{cfg: cfg, engine: eng, rules: set, sw: sw, tlsReg: reg, sites: map[string]*httputil.ReverseProxy{},
+		log: lg, stats: NewStats(), token: newID() + newID()}
+	s.enforce.Store(cfg.Mode == "enforce")
 	for _, site := range cfg.Sites {
 		target, err := url.Parse(site.Backend)
 		if err != nil {
@@ -104,7 +120,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.stats.Add("unknown_host", false, false)
 		s.log.Write(Entry{Time: start, IP: ip, Host: r.Host, Method: r.Method, Path: r.URL.Path,
 			UA: r.UserAgent(), Action: "reject_host", Status: http.StatusMisdirectedRequest})
-		if s.cfg.RejectUnknownHost {
+		if s.sw.RejectHost.Load() {
 			w.Header().Set("Connection", "close")
 			http.Error(w, "unknown host", http.StatusMisdirectedRequest)
 			return
@@ -149,10 +165,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	action := "allow"
+	enforce := s.enforce.Load()
 	switch {
-	case d.Block && s.enforce && d.Banned:
+	case d.Block && enforce && d.Banned:
 		action = "banned"
-	case d.Block && s.enforce:
+	case d.Block && enforce:
 		action = "block"
 	case d.Block:
 		action = "would_block"
@@ -193,7 +210,7 @@ func (s *Server) modifyResponse(resp *http.Response) error {
 	h.Del("X-Powered-By")
 	h.Del("Server")
 	rc, _ := resp.Request.Context().Value(ctxKey{}).(*reqCtx)
-	if s.cfg.SecurityHeaders {
+	if s.sw.SecurityHeaders.Load() {
 		setIfMissing(h, "X-Content-Type-Options", "nosniff")
 		setIfMissing(h, "Referrer-Policy", "strict-origin-when-cross-origin")
 		if rc != nil && rc.tls {

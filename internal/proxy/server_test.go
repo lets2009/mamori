@@ -64,14 +64,15 @@ func front(t *testing.T, mode string) (*httptest.Server, *Server) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
+	sw := detect.NewSwitches()
 	eng := detect.New(detect.Options{BlockScore: cfg.BlockScore, BanAfterBlocks: 3, BanDuration: time.Minute,
-		MinChromeMajor: 110, MinFirefoxMajor: 100})
+		MinChromeMajor: 110, MinFirefoxMajor: 100, Switches: sw})
 	lg, _ := OpenLogger("")
 	set, err := rules.New(cfg.Rules, cfg.Vaccines, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, err := New(cfg, eng, set, detect.NewTLSRegistry(), lg)
+	srv, err := New(cfg, eng, set, sw, detect.NewTLSRegistry(), lg)
 	if err != nil {
 		t.Fatal(err)
 	}
