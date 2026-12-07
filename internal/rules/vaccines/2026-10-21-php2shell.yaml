@@ -2,10 +2,25 @@ id: php2shell-2026
 name: PHP の session.upload_progress を使った乗っ取り（php2shell）
 cve: [CVE-2026-109618, CVE-2026-109619]
 published: "2026-10-21"
-note: アップロードの進み具合の表示（session.upload_progress）を使うアプリでは誤検知になる。その場合だけ off にして、PHP の更新を急ぐ。
+reference: https://www.php.net/archive/2026.php
+note: >-
+  修正版は 8.5.12・8.4.27・8.3.36・8.2.35（2026-10-21）。php.net は「完全な緩和策はなく更新だけが安全」としている。
+  php.ini の session.upload_progress.name を変えているサイトは、このワクチンを vaccine_dir に複製してフィールド名を書き換える。
+  アップロードの進み具合の表示を使うアプリでは 1 つ目の条件が誤検知になる。
 action: block
 any:
+  # 109619：進み具合のフィールドを含むマルチパート（公開されている Suricata・ModSecurity のルールと同じ）
   - methods: [POST, PUT]
     content_type: multipart/
     body_regex: '(?i)name="?php_session_upload_progress'
-  - query_regex: '(?i)php_session_upload_progress'
+  # 109618：数百のフィールドで memory_limit を使い切らせる。php.net の告知は「プロキシで部品の数を制限する」
+  - methods: [POST, PUT]
+    content_type: multipart/
+    multipart_parts_over: 500
+  # Content-Length の無い（chunked の）マルチパート。ブラウザのフォーム送信では起きない
+  - content_type: multipart/
+    chunked: true
+  # ファイル名に PHP のコードやシリアライズしたデータを埋め込み、セッションのファイルを汚す
+  - methods: [POST, PUT]
+    content_type: multipart/
+    body_regex: 'filename="[^"\r\n]*(<\?(php|=)|\|[OaCr]:\d+:)'

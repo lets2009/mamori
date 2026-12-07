@@ -18,6 +18,8 @@ type tc struct {
 	headers map[string]string
 	body    string
 	want    string // 当たるべきワクチンの id（"" は何にも当たらない）
+	chunked bool   // Content-Length 無し（chunked）で送る
+	length  int64  // Content-Length を偽る（大きな本文の代わり）
 }
 
 func run(t *testing.T, s *Set, c tc) Result {
@@ -29,6 +31,13 @@ func run(t *testing.T, s *Set, c tc) Result {
 	r := httptest.NewRequest(m, c.target, strings.NewReader(c.body))
 	for k, v := range c.headers {
 		r.Header.Set(k, v)
+	}
+	if c.chunked {
+		r.TransferEncoding = []string{"chunked"}
+		r.ContentLength = -1
+	}
+	if c.length > 0 {
+		r.ContentLength = c.length
 	}
 	var body []byte
 	if c.body != "" {
@@ -51,11 +60,34 @@ const mp = "multipart/form-data; boundary=XyZ"
 var attacks = []tc{
 	{name: "php2shell 本文", method: "POST", target: "/index.php", headers: map[string]string{"Content-Type": mp},
 		body: "--XyZ\r\nContent-Disposition: form-data; name=\"PHP_SESSION_UPLOAD_PROGRESS\"\r\n\r\n<?php system('id');?>\r\n--XyZ--", want: "php2shell-2026"},
-	{name: "php2shell クエリ", target: "/upload.php?PHP_SESSION_UPLOAD_PROGRESS=x", want: "php2shell-2026"},
+	{name: "php2shell 大文字小文字・引用符なし", method: "POST", target: "/", headers: map[string]string{"Content-Type": mp},
+		body: "--XyZ\r\nContent-Disposition: form-data; name=php_session_upload_progress\r\n\r\nx\r\n--XyZ--", want: "php2shell-2026"},
+	{name: "php2shell 数百のフィールド", method: "POST", target: "/index.php", headers: map[string]string{"Content-Type": mp},
+		body: strings.Repeat("--XyZ\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\r\n", 600) + "--XyZ--", want: "php2shell-2026"},
+	{name: "php2shell chunked のマルチパート", method: "POST", target: "/index.php", headers: map[string]string{"Content-Type": mp},
+		body: "--XyZ--", chunked: true, want: "php2shell-2026"},
+	{name: "php2shell ファイル名に PHP", method: "POST", target: "/index.php", headers: map[string]string{"Content-Type": mp},
+		body: "--XyZ\r\nContent-Disposition: form-data; name=\"f\"; filename=\"<?php system($_GET[1]);?>\"\r\n\r\nx\r\n--XyZ--", want: "php2shell-2026"},
+	{name: "php2shell ファイル名にシリアライズ", method: "POST", target: "/index.php", headers: map[string]string{"Content-Type": mp},
+		body: "--XyZ\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a|O:8:\"stdClass\":0:{}\"\r\n\r\nx\r\n--XyZ--", want: "php2shell-2026"},
 	{name: "WP 更新フォルダ", target: "/wp-content/upgrade/wordpress-7.1.4-xyz/wordpress/wp-admin/setup-config.php?step=2", want: "wp-upgrade-setup-config-2026"},
 	{name: "WP setup-config", method: "POST", target: "/wp-admin/setup-config.php?step=2", want: "wp-upgrade-setup-config-2026"},
 	{name: "React2Shell", method: "POST", target: "/", headers: map[string]string{"Next-Action": "x", "Content-Type": mp},
 		body: `--XyZ` + "\r\n" + `Content-Disposition: form-data; name="0"` + "\r\n\r\n" + `{"then":"$1:__proto__:then","status":"resolved_model"}`, want: "react2shell-2025"},
+	{name: "React2Shell __proto__ なし", method: "POST", target: "/", headers: map[string]string{"Next-Action": "x", "Content-Type": mp},
+		body: "--XyZ\r\nContent-Disposition: form-data; name=\"0\"\r\n\r\n{\"status\":\"resolved_model\",\"value\":\"{}\"}\r\n--XyZ--", want: "react2shell-2025"},
+	{name: "React2Shell rsc-action-id", method: "POST", target: "/", headers: map[string]string{"Rsc-Action-Id": "x", "Content-Type": mp},
+		body: `{"_response":{"_prefix":"x"}}`, want: "react2shell-2025"},
+	{name: "React2Shell 詰め物の後ろ", method: "POST", target: "/", headers: map[string]string{"Next-Action": "x", "Content-Type": mp},
+		body: strings.Repeat("A", 300<<10) + `"$1:constructor:constructor"`, want: "react2shell-2025"},
+	{name: "React2Shell charset で逃げる", method: "POST", target: "/", headers: map[string]string{"Next-Action": "x", "Content-Type": mp},
+		body: "--XyZ\r\nContent-Disposition: form-data; name=\"0\"\r\nContent-Type: text/plain; charset=utf-16le\r\n\r\nxx\r\n--XyZ--", want: "react2shell-2025"},
+	{name: "React2Shell \\u00 エスケープ", method: "POST", target: "/", headers: map[string]string{"Next-Action": "x", "Content-Type": "text/plain"},
+		body: `{"\u005f\u005fproto\u005f\u005f":1}`, want: "react2shell-2025"},
+	{name: "React2Shell URL エンコード", method: "POST", target: "/", headers: map[string]string{"Next-Action": "x", "Content-Type": "application/x-www-form-urlencoded"},
+		body: "0=%7B%22then%22%3A%22%241%3A%5F%5Fproto%5F%5F%3Athen%22%7D", want: "react2shell-2025"},
+	{name: "React2Shell 大きすぎる送信", method: "POST", target: "/", headers: map[string]string{"Next-Action": "x", "Content-Type": mp},
+		length: 5 << 20, want: "react2shell-2025-oversize"},
 	{name: "Next.js middleware", target: "/dashboard", headers: map[string]string{"X-Middleware-Subrequest": "middleware:middleware:middleware"}, want: "nextjs-middleware-bypass-2025"},
 	{name: "PHP-CGI %AD", method: "POST", target: "/php-cgi/php-cgi.exe?%ADd+allow_url_include%3d1+%ADd+auto_prepend_file%3dphp://input", want: "php-cgi-argument-2024"},
 	{name: "PHP-CGI -d", target: "/index.php?-d+allow_url_include%3d1", want: "php-cgi-argument-2024"},
@@ -89,6 +121,14 @@ var benign = []tc{
 	{name: "WP 更新の一時フォルダの画像", target: "/wp-content/upgrade/readme.txt"},
 	{name: "普通のファイル送信", method: "POST", target: "/upload", headers: map[string]string{"Content-Type": mp},
 		body: "--XyZ\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.pdf\"\r\n\r\n%PDF-1.7\r\n--XyZ--"},
+	{name: "php2shell 普通のフォーム 50 項目", method: "POST", target: "/form.php", headers: map[string]string{"Content-Type": mp},
+		body: strings.Repeat("--XyZ\r\nContent-Disposition: form-data; name=\"item[]\"\r\n\r\nx\r\n", 50) + "--XyZ--"},
+	{name: "日本語のファイル名", method: "POST", target: "/upload.php", headers: map[string]string{"Content-Type": mp},
+		body: "--XyZ\r\nContent-Disposition: form-data; name=\"f\"; filename=\"見積書（2026年12月）.pdf\"\r\nContent-Type: application/pdf\r\n\r\n%PDF\r\n--XyZ--"},
+	{name: "Next.js のフォームの Server Action", method: "POST", target: "/contact", headers: map[string]string{"Next-Action": "7f3a9c", "Content-Type": mp},
+		body: "--XyZ\r\nContent-Disposition: form-data; name=\"1_$ACTION_ID_7f3a9c\"\r\n\r\n\r\n--XyZ\r\nContent-Disposition: form-data; name=\"1_name\"\r\n\r\n山田\r\n--XyZ\r\nContent-Disposition: form-data; name=\"0\"\r\n\r\n[\"$K1\"]\r\n--XyZ--"},
+	{name: "Next.js の Server Action でファイル送信 600KB", method: "POST", target: "/upload", headers: map[string]string{"Next-Action": "7f3a9c", "Content-Type": mp},
+		body: "--XyZ\r\nContent-Disposition: form-data; name=\"1_file\"; filename=\"photo.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n" + strings.Repeat("\xff\xd8B", 200<<10) + "\r\n--XyZ--"},
 	{name: "Next.js の普通の Server Action", method: "POST", target: "/contact", headers: map[string]string{"Next-Action": "7f3a", "Content-Type": "text/plain"},
 		body: `[{"name":"山田","message":"見積をお願いします"}]`},
 	{name: "JSON の送信", method: "POST", target: "/api/items", headers: map[string]string{"Content-Type": "application/json"},
@@ -180,8 +220,8 @@ func TestOverridesAndUserRules(t *testing.T) {
 		{tc{method: "POST", target: "/stripe/webhook", headers: map[string]string{"User-Agent": "${jndi:x}"}}, false, true, "stripe-webhook"},
 		{tc{method: "POST", target: "/admins/login", headers: map[string]string{"User-Agent": "Mozilla/5.0 (Windows NT 10.0) Chrome/130.0.0.0 Safari/537.36"}}, true, false, "attack-ua-1203"},
 		{tc{target: "/export/all.csv"}, false, false, "watch-export"},
-		{tc{target: "/upload.php?PHP_SESSION_UPLOAD_PROGRESS=x"}, false, false, ""},                              // off にした
-		{tc{target: "/", headers: map[string]string{"User-Agent": "${jndi:x}"}}, false, false, "log4shell-2021"}, // 見るだけ
+		{tc{method: "POST", target: "/upload.php", headers: map[string]string{"Content-Type": mp}, body: "--XyZ\r\nContent-Disposition: form-data; name=\"PHP_SESSION_UPLOAD_PROGRESS\"\r\n\r\nx\r\n--XyZ--"}, false, false, ""}, // off にした
+		{tc{target: "/", headers: map[string]string{"User-Agent": "${jndi:x}"}}, false, false, "log4shell-2021"},                                                                                                                 // 見るだけ
 	}
 	for _, x := range cases {
 		res := run(t, s, x.c)

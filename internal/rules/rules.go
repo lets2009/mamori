@@ -8,11 +8,13 @@
 package rules
 
 import (
+	"bytes"
 	"embed"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -43,20 +45,23 @@ func (a Action) valid() bool {
 
 // Cond は当たる条件。書いた項目はすべて満たす必要がある（AND）。
 type Cond struct {
-	Hosts          []string          `yaml:"hosts,omitempty"`
-	Methods        []string          `yaml:"methods,omitempty"`
-	Path           string            `yaml:"path,omitempty"`        // 完全一致
-	PathPrefix     string            `yaml:"path_prefix,omitempty"` // 前方一致（/ の区切りで）
-	PathRegex      string            `yaml:"path_regex,omitempty"`  // デコード後のパス
-	RawRegex       string            `yaml:"raw_regex,omitempty"`   // 届いたままの URI（パス＋クエリ）
-	QueryRegex     string            `yaml:"query_regex,omitempty"` // デコード後のクエリ
-	UARegex        string            `yaml:"ua_regex,omitempty"`
-	Headers        map[string]string `yaml:"headers,omitempty"` // 名前 → 正規表現（"" は「ある」だけ）
-	AnyHeaderRegex string            `yaml:"any_header_regex,omitempty"`
-	ContentType    string            `yaml:"content_type,omitempty"` // 前方一致
-	BodyRegex      string            `yaml:"body_regex,omitempty"`   // 本文の先頭（body_scan_kb まで）
-	CIDRs          []string          `yaml:"cidrs,omitempty"`
-	NotCIDRs       []string          `yaml:"not_cidrs,omitempty"`
+	Hosts             []string          `yaml:"hosts,omitempty"`
+	Methods           []string          `yaml:"methods,omitempty"`
+	Path              string            `yaml:"path,omitempty"`        // 完全一致
+	PathPrefix        string            `yaml:"path_prefix,omitempty"` // 前方一致（/ の区切りで）
+	PathRegex         string            `yaml:"path_regex,omitempty"`  // デコード後のパス
+	RawRegex          string            `yaml:"raw_regex,omitempty"`   // 届いたままの URI（パス＋クエリ）
+	QueryRegex        string            `yaml:"query_regex,omitempty"` // デコード後のクエリ
+	UARegex           string            `yaml:"ua_regex,omitempty"`
+	Headers           map[string]string `yaml:"headers,omitempty"` // 名前 → 正規表現（"" は「ある」だけ）
+	AnyHeaderRegex    string            `yaml:"any_header_regex,omitempty"`
+	ContentType       string            `yaml:"content_type,omitempty"`         // 前方一致
+	BodyRegex         string            `yaml:"body_regex,omitempty"`           // 本文の先頭（body_scan_kb まで）
+	Chunked           bool              `yaml:"chunked,omitempty"`              // Content-Length が無く、chunked で送られてきた
+	ContentLengthOver int64             `yaml:"content_length_over,omitempty"`  // 本文がこのバイト数を超える（長さ不明も含む）
+	MultipartParts    int               `yaml:"multipart_parts_over,omitempty"` // マルチパートの部品がこの数を超える（本文の先頭で数える）
+	CIDRs             []string          `yaml:"cidrs,omitempty"`
+	NotCIDRs          []string          `yaml:"not_cidrs,omitempty"`
 
 	c *compiled
 }
@@ -70,7 +75,8 @@ type compiled struct {
 func (c *Cond) empty() bool {
 	return len(c.Hosts) == 0 && len(c.Methods) == 0 && c.Path == "" && c.PathPrefix == "" && c.PathRegex == "" &&
 		c.RawRegex == "" && c.QueryRegex == "" && c.UARegex == "" && len(c.Headers) == 0 && c.AnyHeaderRegex == "" &&
-		c.ContentType == "" && c.BodyRegex == "" && len(c.CIDRs) == 0 && len(c.NotCIDRs) == 0
+		c.ContentType == "" && c.BodyRegex == "" && len(c.CIDRs) == 0 && len(c.NotCIDRs) == 0 &&
+		!c.Chunked && c.MultipartParts == 0 && c.ContentLengthOver == 0
 }
 
 func (c *Cond) compile() error {
@@ -139,6 +145,36 @@ func inNets(ip net.IP, nets []*net.IPNet) bool {
 		}
 	}
 	return false
+}
+
+// matchBody は本文をそのまま照合し、URL エンコードのフォームなら戻したものでも照合する
+// （%5F%5Fproto%5F%5F のように書いて逃げるのを防ぐ）。
+func matchBody(re *regexp.Regexp, r *http.Request, body []byte) bool {
+	if re.Match(body) {
+		return true
+	}
+	if !strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "x-www-form-urlencoded") && !bytes.Contains(body, []byte("%")) {
+		return false
+	}
+	if d, err := url.QueryUnescape(string(body)); err == nil {
+		return re.MatchString(d)
+	}
+	if d, err := url.PathUnescape(string(body)); err == nil {
+		return re.MatchString(d)
+	}
+	return false
+}
+
+// multipartParts は本文（の先頭）にあるマルチパートの部品の数を数える。
+func multipartParts(r *http.Request, body []byte) int {
+	if body == nil {
+		return 0
+	}
+	_, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || params["boundary"] == "" {
+		return 0
+	}
+	return bytes.Count(body, []byte("--"+params["boundary"])) - 1
 }
 
 // hasPathPrefix はパスの区切りで前方一致を見る。/admin は /admin と /admin/... に当たり、/admins には当たらない。
@@ -211,7 +247,16 @@ func (c *Cond) match(q *Req) bool {
 	if c.ContentType != "" && !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), strings.ToLower(c.ContentType)) {
 		return false
 	}
-	if cc.body != nil && (q.Body == nil || !cc.body.Match(q.Body)) {
+	if cc.body != nil && (q.Body == nil || !matchBody(cc.body, r, q.Body)) {
+		return false
+	}
+	if c.ContentLengthOver > 0 && r.ContentLength >= 0 && r.ContentLength <= c.ContentLengthOver {
+		return false
+	}
+	if c.Chunked && !slices.Contains(r.TransferEncoding, "chunked") {
+		return false
+	}
+	if c.MultipartParts > 0 && multipartParts(r, q.Body) <= c.MultipartParts {
 		return false
 	}
 	if len(cc.cidrs) > 0 && !inNets(q.IP, cc.cidrs) {
@@ -275,10 +320,10 @@ func (r *Rule) label() string {
 }
 
 func (r *Rule) needsBody() bool {
-	if r.BodyRegex != "" {
+	if r.BodyRegex != "" || r.MultipartParts > 0 {
 		return true
 	}
-	return slices.ContainsFunc(r.Any, func(c Cond) bool { return c.BodyRegex != "" })
+	return slices.ContainsFunc(r.Any, func(c Cond) bool { return c.BodyRegex != "" || c.MultipartParts > 0 })
 }
 
 func (r *Rule) match(q *Req) bool {

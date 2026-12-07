@@ -2,9 +2,17 @@ id: react2shell-2025
 name: React Server Components（Next.js）の Server Actions を使った乗っ取り（React2Shell）
 cve: [CVE-2025-55182]
 published: "2025-12-03"
-note: 公開されている手口（Next-Action ヘッダー付きの送信に __proto__ などを混ぜる）に合わせた簡易版。Next.js は更新が本筋。
+reference: https://react.dev/blog/2025/12/03/critical-security-vulnerability-in-react-server-components
+note: >-
+  Akamai・AWS・Cloudflare の WAF ルールと同じ所を見る。__proto__ が無くても攻撃は成り立つ（Trend Micro）ので、
+  Flight の内部の名前（resolved_model など）と、回避に使われる charset 指定・\u00 エスケープも止める。
+  本文の先頭 body_scan_kb（既定 1MB）まで読む。普通の Server Actions には出てこない形だけを見ている。
+  更新が本筋：react-server-dom-* 19.0.1・19.1.2・19.2.1 以降（その後の CVE も含め react.dev で最新を確認）。
 action: block
 any:
   - methods: [POST]
     headers: {Next-Action: ""}
-    body_regex: '(?i)(__proto__|"constructor"|:constructor:|\$\d+:__proto__)'
+    body_regex: &r2s '(?i)(resolved_model|:constructor|_response["'']?\s*:|_formdata["'']?\s*:|__proto__|content-type\s*:[^\r\n]*charset\s*=|\\u00)'
+  - methods: [POST]
+    headers: {Rsc-Action-Id: ""}
+    body_regex: *r2s

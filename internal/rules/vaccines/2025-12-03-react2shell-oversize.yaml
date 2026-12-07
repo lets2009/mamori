@@ -1,0 +1,15 @@
+id: react2shell-2025-oversize
+name: React2Shell の回避（Server Actions への大きすぎる・長さ不明の送信）
+cve: [CVE-2025-55182]
+published: "2025-12-03"
+note: >-
+  本文の後ろに攻撃を隠して検査をすり抜ける手口への対策。Next.js は既定で 1MB を超える Server Actions を受け付けないので、
+  普通は当たらない。next.config の serverActions.bodySizeLimit を上げているサイトは observe か off にする。
+action: block
+any:
+  - methods: [POST]
+    headers: {Next-Action: ""}
+    content_length_over: 1048576
+  - methods: [POST]
+    headers: {Rsc-Action-Id: ""}
+    content_length_over: 1048576

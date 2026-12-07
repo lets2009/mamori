@@ -71,7 +71,7 @@ func Default() *Config {
 		SecurityHeaders:   true,
 		MaxBodyMB:         50,
 		LogPath:           "-",
-		BodyScanKB:        256,
+		BodyScanKB:        1024, // Next.js の Server Actions の上限（既定 1MB）まで読めば、詰め物で逃げられない
 		LoginPaths:        []string{"/login", "/wp-login.php", "/admin/login", "/admins/login", "/user/login", "/users/sign_in"},
 		LoginMaxPer10Min:  10,
 		LoginSurgePerMin:  60,
