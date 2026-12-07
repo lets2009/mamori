@@ -9,11 +9,15 @@ package detect
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"math"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -34,6 +38,8 @@ type Options struct {
 	LoginSurgePerMin int
 	// Switches は管理画面から入れたり切ったりする守り（nil ならすべて入）
 	Switches *Switches
+	// LearnPath は覚えた「普通にあるパス」を保存するファイル（空なら保存しない）
+	LearnPath string
 }
 
 type Decision struct {
@@ -44,6 +50,7 @@ type Decision struct {
 	Block       bool     `json:"block"`
 	Banned      bool     `json:"banned"`
 	NewBan      bool     `json:"new_ban,omitempty"`
+	BanScope    string   `json:"ban_scope,omitempty"` // ip（IP ごと）／client（その相手だけ）
 	Allowlisted bool     `json:"allowlisted,omitempty"`
 	VerifiedBot bool     `json:"verified_bot,omitempty"`
 }
@@ -103,18 +110,62 @@ func New(opt Options) *Engine {
 		bots: NewBotVerifier(opt.Resolver), now: time.Now}
 }
 
-// Run は古い状態の掃除を定期的に行う。
+// Run は古い状態の掃除と、覚えたことの保存（5 分ごと・止まるとき）を行う。
 func (e *Engine) Run(ctx context.Context) {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
+	n := 0
 	for {
 		select {
 		case <-ctx.Done():
+			e.SaveLearned()
 			return
 		case <-t.C:
 			e.store.Sweep(e.now())
+			if n++; n%5 == 0 {
+				e.SaveLearned()
+			}
 		}
 	}
+}
+
+// MarkWordPress は host が WordPress のサイトだと覚える（返した HTML に /wp-content/ などがあった）。
+func (e *Engine) MarkWordPress(host string) { e.known.MarkWordPress(host) }
+
+// SaveLearned は覚えた「普通にあるパス」をファイルに書く（別名に書いてから置き換える）。
+func (e *Engine) SaveLearned() error {
+	if e.opt.LearnPath == "" {
+		return nil
+	}
+	b, err := json.Marshal(e.known.snapshot())
+	if err != nil {
+		return err
+	}
+	tmp := e.opt.LearnPath + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o640); err != nil {
+		return err
+	}
+	return os.Rename(tmp, e.opt.LearnPath)
+}
+
+// LoadLearned は保存した「普通にあるパス」を読む（無ければ何もしない）。
+func (e *Engine) LoadLearned() (int, error) {
+	if e.opt.LearnPath == "" {
+		return 0, nil
+	}
+	b, err := os.ReadFile(e.opt.LearnPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	var f knownFile
+	if err := json.Unmarshal(b, &f); err != nil {
+		return 0, err
+	}
+	e.known.restore(f)
+	return len(f.Paths), nil
 }
 
 func (e *Engine) allowlisted(ip string) bool {
@@ -144,6 +195,12 @@ func (e *Engine) Evaluate(in Input) (Decision, *Client) {
 
 	uaStr := r.UserAgent()
 	c := e.store.Get(in.IP, uaStr, now)
+	c.mu.Lock()
+	clientBanned := c.bannedUntil.After(now)
+	c.mu.Unlock()
+	if clientBanned {
+		return Decision{Banned: true, Block: true}, nil
+	}
 	path := r.URL.Path
 	if path == "" {
 		path = "/"
@@ -219,6 +276,20 @@ func (e *Engine) filterBySwitch(sig []Signal) []Signal {
 	return out
 }
 
+// strongSignals は IP ごと締め出してよい、はっきりした攻撃。
+var strongSignals = map[string]bool{
+	"probe_path": true, "injection": true, "bad_method": true, "attack_tool": true, "fake_good_bot": true,
+}
+
+func hasStrong(sig []Signal) bool {
+	for _, s := range sig {
+		if strongSignals[s.Name] || strings.HasPrefix(s.Name, "vaccine:") {
+			return true
+		}
+	}
+	return false
+}
+
 func sumScore(s []Signal) int {
 	n := 0
 	for _, x := range s {
@@ -241,6 +312,9 @@ func (e *Engine) finish(c *Client, d Decision, now time.Time, static, reqBehavio
 	d.Behavior = int(math.Round(c.behavior))
 	d.Total = d.Static + d.Behavior
 	d.Block = force || d.Total >= e.opt.BlockScore
+	if force || hasStrong(d.Signals) {
+		c.lastStrong = now
+	}
 	if d.Block && e.opt.BanAfterBlocks > 0 {
 		kept := c.blocks[:0]
 		for _, t := range c.blocks {
@@ -250,7 +324,15 @@ func (e *Engine) finish(c *Client, d Decision, now time.Time, static, reqBehavio
 		}
 		c.blocks = append(kept, now)
 		if len(c.blocks) >= e.opt.BanAfterBlocks {
-			e.store.Ban(ip, now.Add(e.opt.BanDuration))
+			// IP ごと締め出すのは、はっきりした攻撃（ワクチン・決まりの「止める」、/.env などの探り、攻撃の書き方）の
+			// ときだけ。スマホの回線などは 1 つの IP を大勢で使うので、ほかの人まで巻き込まないようにする。
+			if !c.lastStrong.IsZero() && now.Sub(c.lastStrong) < blockMemory {
+				e.store.Ban(ip, now.Add(e.opt.BanDuration))
+				d.BanScope = "ip"
+			} else {
+				c.bannedUntil = now.Add(e.opt.BanDuration)
+				d.BanScope = "client"
+			}
 			c.blocks = c.blocks[:0]
 			d.NewBan = true
 		}
@@ -272,23 +354,28 @@ func (e *Engine) behaviorSignals(c *Client, in Input, path string, now time.Time
 	}
 
 	known := e.known.Has(in.Host, path)
+	nav := isNavigation(r)
+	// ページの部品（画像・CSS・JS など）を取りに来たものは、ページを開いた人のブラウザが自動で取るので
+	// 「探り」「見ていないページから」は数えない（1 ページで点数がたまって本物の人を止めないように）。
+	// /.env などはっきりした探り・攻撃の書き方はそのまま数える。
+	softOK := nav && !isAssetPath(path)
 	if IsHardProbe(path) {
 		add("probe_path", 10)
-	} else if hasSegmentPrefixFold(path, softProbes) && !known && !slices.Contains(e.opt.LoginPaths, path) {
+	} else if softOK && hasSegmentPrefixFold(path, softProbes) && !known && !slices.Contains(e.opt.LoginPaths, path) &&
+		!(e.known.IsWordPress(in.Host) && isWordPressPath(path)) {
 		add("admin_probe", 6)
 	}
 	if hasInjection(r) {
 		add("injection", 8)
 	}
 
-	nav := isNavigation(r)
 	hadHistory := len(c.recent) > 0
 	key := in.Host + path
 	_, linked := c.linked[key]
 	unlinked := nav && !linked && !known && !isEntryPath(path)
 
 	// 見ていないページから来たと名乗る（Referer の偽装）
-	if ref := r.Referer(); ref != "" && hadHistory {
+	if ref := r.Referer(); ref != "" && hadHistory && softOK {
 		if u, err := url.Parse(ref); err == nil && sameHost(u.Host, in.Host) {
 			rp := u.Path
 			if rp == "" {
@@ -384,6 +471,9 @@ func (e *Engine) behaviorSignals(c *Client, in Input, path string, now time.Time
 
 // Observe は応答を見てから、相手に見せたリンクと応答の状態を覚える。
 func (e *Engine) Observe(c *Client, host, path string, status int, isHTML bool, links []string, total int) {
+	if c == nil { // 締め出し中・許可した相手は記録しない
+		return
+	}
 	if path == "" {
 		path = "/"
 	}
@@ -415,8 +505,11 @@ type Stats struct {
 	Clients    int                  `json:"clients"`
 	KnownPaths int                  `json:"known_paths"`
 	Bans       map[string]time.Time `json:"bans"`
+	ClientBans map[string]time.Time `json:"client_bans"`
+	WordPress  []string             `json:"wordpress_sites"`
 }
 
 func (e *Engine) Stats() Stats {
-	return Stats{Clients: e.store.Len(), KnownPaths: e.known.Len(), Bans: e.store.Bans(e.now())}
+	return Stats{Clients: e.store.Len(), KnownPaths: e.known.Len(), Bans: e.store.Bans(e.now()),
+		ClientBans: e.store.ClientBans(e.now()), WordPress: e.known.snapshot().WordPress}
 }

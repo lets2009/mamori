@@ -205,6 +205,26 @@ var standardMethods = map[string]bool{
 	"GET": true, "HEAD": true, "POST": true, "PUT": true, "PATCH": true, "DELETE": true, "OPTIONS": true,
 }
 
+var assetExt = map[string]bool{
+	".js": true, ".mjs": true, ".css": true, ".map": true, ".png": true, ".jpg": true, ".jpeg": true, ".gif": true,
+	".webp": true, ".avif": true, ".svg": true, ".ico": true, ".woff": true, ".woff2": true, ".ttf": true, ".otf": true,
+	".eot": true, ".mp4": true, ".webm": true, ".mp3": true, ".json": false,
+}
+
+// isAssetPath はページの部品（画像・CSS・JS・フォントなど）のパスか。
+func isAssetPath(p string) bool {
+	i := strings.LastIndexByte(p, '.')
+	if i < 0 || strings.Contains(p[i:], "/") {
+		return false
+	}
+	return assetExt[strings.ToLower(p[i:])]
+}
+
+// isWordPressPath は WordPress のサイトなら普通にあるパスか。
+func isWordPressPath(p string) bool {
+	return hasSegmentPrefixFold(p, []string{"/wp-admin", "/wp-includes", "/wp-content", "/wp-login.php", "/wp-json"})
+}
+
 // 「見せていない」とは数えない、誰でも直接来てよい場所。
 var entryPaths = map[string]bool{
 	"/": true, "/favicon.ico": true, "/robots.txt": true, "/ads.txt": true, "/app-ads.txt": true,

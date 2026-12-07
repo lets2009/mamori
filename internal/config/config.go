@@ -48,6 +48,7 @@ type Config struct {
 	MaxBodyMB       int      `yaml:"max_body_mb"`
 	LogPath         string   `yaml:"log_path"`
 	StatePath       string   `yaml:"state_path"` // 管理画面で変えた設定の保存先（既定は設定ファイルの隣）
+	LearnPath       string   `yaml:"learn_path"` // 覚えた「普通にあるパス」の保存先（既定は state_path の隣の known.json）
 
 	// 決まり・ワクチン
 	Rules      []*rules.Rule     `yaml:"rules"`

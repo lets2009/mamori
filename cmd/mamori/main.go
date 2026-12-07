@@ -96,6 +96,20 @@ func main() {
 		_, n, _ := net.ParseCIDR(c)
 		allow = append(allow, n)
 	}
+	statePath := cfg.StatePath
+	if statePath == "" {
+		statePath = filepath.Join(filepath.Dir(*cfgPath), "mamori-state.json")
+	}
+	if statePath == "-" { // 保存しない
+		statePath = ""
+	}
+	learnPath := cfg.LearnPath
+	if learnPath == "" && statePath != "" {
+		learnPath = filepath.Join(filepath.Dir(statePath), "known.json")
+	}
+	if learnPath == "-" {
+		learnPath = ""
+	}
 	sw := detect.NewSwitches()
 	sw.SecurityHeaders.Store(cfg.SecurityHeaders)
 	sw.RejectHost.Store(cfg.RejectUnknownHost)
@@ -104,8 +118,13 @@ func main() {
 		BanDuration: time.Duration(cfg.BanMinutes) * time.Minute, MinChromeMajor: cfg.MinChromeMajor,
 		MinFirefoxMajor: cfg.MinFirefoxMajor, VerifyGoodBots: cfg.VerifyGoodBots, AllowCIDRs: allow,
 		LoginPaths: cfg.LoginPaths, LoginMaxPer10Min: cfg.LoginMaxPer10Min, LoginSurgePerMin: cfg.LoginSurgePerMin,
-		Switches: sw,
+		Switches: sw, LearnPath: learnPath,
 	})
+	if n, err := eng.LoadLearned(); err != nil {
+		log.Printf("覚えたパスを読めません（最初から覚え直します）: %v", err)
+	} else if n > 0 {
+		log.Printf("覚えた「普通にあるパス」を %d 件読みました（%s）", n, learnPath)
+	}
 	lg, err := proxy.OpenLogger(cfg.LogPath)
 	if err != nil {
 		log.Fatalf("記録ファイル: %v", err)
@@ -115,13 +134,6 @@ func main() {
 	srv, err := proxy.New(cfg, eng, set, sw, reg, lg)
 	if err != nil {
 		log.Fatal(err)
-	}
-	statePath := cfg.StatePath
-	if statePath == "" {
-		statePath = filepath.Join(filepath.Dir(*cfgPath), "mamori-state.json")
-	}
-	if statePath == "-" { // 保存しない
-		statePath = ""
 	}
 	srv.SetNet(nm)
 	if err := srv.LoadState(statePath); err != nil {

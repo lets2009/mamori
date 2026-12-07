@@ -103,6 +103,7 @@ var spoofableHeaders = []string{
 	"X-Forwarded-Server", "X-Forwarded-Prefix", "X-Real-Ip", "X-Client-Ip", "Client-Ip", "True-Client-Ip",
 	"X-Cluster-Client-Ip", "X-Original-Url", "X-Rewrite-Url", "X-Original-Host", "X-Host", "X-Http-Method-Override",
 	"X-Http-Method", "X-Method-Override", "Cf-Connecting-Ip", "Fastly-Client-Ip",
+	"X-Mamori-Key", // 自社の道具が mamori を通るための合言葉。後ろへは渡さない
 }
 
 func (s *Server) rewrite(pr *httputil.ProxyRequest, target *url.URL) {
@@ -302,6 +303,9 @@ func (s *Server) extractLinks(resp *http.Response, rc *reqCtx) []string {
 		scheme = "https"
 	}
 	base := &url.URL{Scheme: scheme, Host: rc.host, Path: rc.path}
+	if bytes.Contains(data, []byte("/wp-content/")) || bytes.Contains(data, []byte("/wp-includes/")) {
+		s.engine.MarkWordPress(rc.host)
+	}
 	return detect.ExtractLinks(data, base)
 }
 

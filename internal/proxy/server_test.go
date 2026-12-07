@@ -43,8 +43,8 @@ func backend(t *testing.T) *httptest.Server {
 		w.Write([]byte(`<html><a href="/">top</a></html>`))
 	})
 	mux.HandleFunc("/echo", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, "xff=%s|real=%s|orig=%s|host=%s", r.Header.Get("X-Forwarded-For"),
-			r.Header.Get("X-Real-Ip"), r.Header.Get("X-Original-Url"), r.Host)
+		fmt.Fprintf(w, "xff=%s|real=%s|orig=%s|host=%s|key=%s", r.Header.Get("X-Forwarded-For"),
+			r.Header.Get("X-Real-Ip"), r.Header.Get("X-Original-Url"), r.Host, r.Header.Get("X-Mamori-Key"))
 	})
 	mux.HandleFunc("/upload", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
@@ -243,5 +243,29 @@ func TestTrustedProxyRealIP(t *testing.T) {
 	}
 	if _, ok := srv.engine.Stats().Bans["198.51.100.66"]; !ok {
 		t.Fatalf("探りに来た本人が締め出されていない: %v", srv.engine.Stats().Bans)
+	}
+}
+
+// 自社の道具の合言葉（X-Mamori-Key）は決まりで通し、後ろへは渡さない。
+func TestMamoriKeyAllowsAndIsStripped(t *testing.T) {
+	fs, srv := front(t, "enforce")
+	var user []*rules.Rule
+	user = append(user, &rules.Rule{ID: "own-tools", Name: "自社の道具", Action: rules.Allow,
+		Cond: rules.Cond{Headers: map[string]string{"X-Mamori-Key": "^s3cret-key$"}}})
+	set, err := rules.New(user, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.rules = set
+	// ブラウザでない道具が何度来ても止めない
+	for i := 0; i < 10; i++ {
+		resp, body := get(t, fs, "example.com", "/echo", "mitech-autoposter/1.0", map[string]string{"X-Mamori-Key": "s3cret-key"})
+		if resp.StatusCode != 200 || !strings.HasSuffix(body, "|key=") {
+			t.Fatalf("%d 回目: %d %s", i, resp.StatusCode, body)
+		}
+	}
+	// 合言葉が違えば通常どおり数える
+	if _, body := get(t, fs, "example.com", "/echo", "mitech-autoposter/1.0", map[string]string{"X-Mamori-Key": "wrong"}); !strings.HasSuffix(body, "|key=") {
+		t.Fatalf("違う合言葉も後ろへ渡さない: %s", body)
 	}
 }

@@ -252,8 +252,9 @@ details{margin-top:.2em}summary{cursor:pointer;color:#1565c0;font-size:.85em}
 <p>受付 {{.S.Requests}} 件・止めた {{.S.Blocked}} 件・止めるはずだった {{.S.WouldBlk}} 件・締め出し {{.S.NewBans}} 回・覚えている相手 {{.E.Clients}}・普通にあるパス {{.E.KnownPaths}}</p>
 <h2>引っかかった理由</h2><table><tr><th>理由</th><th>件数</th></tr>
 {{range .S.BySignal}}<tr><td>{{sig .Key}} <code>{{.Key}}</code></td><td class="n">{{.N}}</td></tr>{{end}}</table>
-<h2>締め出し中の IP</h2><table><tr><th>IP</th><th>期限</th></tr>
-{{range $ip, $t := .E.Bans}}<tr><td>{{$ip}}</td><td>{{t $t}}</td></tr>{{end}}</table>
+<h2>締め出し中</h2><table><tr><th>相手</th><th>範囲</th><th>期限</th></tr>
+{{range $ip, $t := .E.Bans}}<tr><td>{{$ip}}</td><td>IP ごと（はっきりした攻撃）</td><td>{{t $t}}</td></tr>{{end}}
+{{range $k, $t := .E.ClientBans}}<tr><td><code>{{$k}}</code></td><td>その相手だけ</td><td>{{t $t}}</td></tr>{{end}}</table>
 <h2>多い IP（止めた・止めるはず）</h2><table><tr><th>IP</th><th>件数</th></tr>
 {{range .S.TopIPs}}<tr><td>{{.Key}}</td><td class="n">{{.N}}</td></tr>{{end}}</table>
 <h2>最近の記録（点数がついたもの）</h2><table><tr><th>時刻</th><th>判定</th><th>点</th><th>IP</th><th>リクエスト</th><th>理由</th><th>番号</th></tr>

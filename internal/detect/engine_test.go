@@ -336,3 +336,101 @@ func TestLoginRatePerClient(t *testing.T) {
 		}
 	}
 }
+
+const iphoneUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.7 Mobile/15E148 Safari/604.1"
+
+func iphoneReq(path, dest, referer string) *http.Request {
+	r := newReq("GET", "https://example.com"+path, nil)
+	r.Header.Set("User-Agent", iphoneUA)
+	r.Header.Set("Accept", "*/*")
+	r.Header.Set("Accept-Language", "ja-JP,ja;q=0.9")
+	r.Header.Set("Accept-Encoding", "gzip, deflate, br")
+	r.Header.Set("Sec-Fetch-Mode", "no-cors")
+	r.Header.Set("Sec-Fetch-Dest", dest)
+	if referer != "" {
+		r.Header.Set("Referer", referer)
+	}
+	return r
+}
+
+// 12/07 本番で起きた誤検知：mamori が再起動していた間にページを開いた人の、
+// 画像・CSS・JS（WordPress の /wp-includes/・/wp-content/plugins/）で点数がたまり「止めるはず」になった。
+func TestPageAssetsDoNotAddUpForRealPerson(t *testing.T) {
+	e, clk := newTestEngine(nil)
+	ref := "https://example.com/gikai/fukui-mihama/"
+	assets := []struct{ p, dest string }{
+		{"/wp-includes/js/dist/hooks.min.js", "script"}, {"/wp-content/uploads/blocksy/css/global.css", "style"},
+		{"/wp-includes/js/dist/i18n.min.js", "script"}, {"/wp-content/plugins/contact-form-7/includes/css/styles.css", "style"},
+		{"/wp-content/themes/blocksy/static/bundle/main.js", "script"}, {"/wp-content/plugins/contact-form-7/includes/js/index.js", "script"},
+		{"/wp-content/uploads/2026/11/locoban-site-icon-150x150.png", "image"}, {"/wp-includes/css/dist/block-library/style.min.css", "style"},
+	}
+	for round := 0; round < 3; round++ { // 3 ページぶん
+		for _, a := range assets {
+			d, c := e.Evaluate(Input{R: iphoneReq(a.p, a.dest, ref), IP: "111.188.72.122", Host: "example.com", TLS: &TLSInfo{GREASE: true, ALPN: []string{"h2"}}, Secure: true})
+			if d.Total != 0 || d.Block {
+				t.Fatalf("%s で点数 %d: %+v", a.p, d.Total, d.Signals)
+			}
+			e.Observe(c, "example.com", a.p, 200, false, nil, d.Total)
+			clk.add(30 * time.Millisecond)
+		}
+		clk.add(20 * time.Second)
+	}
+}
+
+// 部品に見せかけても、ブラウザでない相手が /wp-content/plugins/ を探りに来たら数える（WordPress でないサイト）。
+func TestPluginProbeByBotStillCounts(t *testing.T) {
+	e, _ := newTestEngine(nil)
+	r := newReq("GET", "http://example.com/wp-content/plugins/revslider/readme.txt", nil)
+	r.Header.Set("User-Agent", "Mozilla/5.0 zgrab")
+	d, _ := e.Evaluate(Input{R: r, IP: "198.51.100.5", Host: "example.com"})
+	if !hasSignal(d, "admin_probe") {
+		t.Fatalf("WordPress でないサイトへのプラグインの探り: %+v", d.Signals)
+	}
+	// WordPress のサイトなら /wp-admin などは普通
+	e.MarkWordPress("wp.example")
+	r = newReq("GET", "http://wp.example/wp-admin/", nil)
+	r.Header.Set("User-Agent", chromeUA)
+	if d, _ := e.Evaluate(Input{R: r, IP: "203.0.113.70", Host: "wp.example"}); hasSignal(d, "admin_probe") {
+		t.Fatalf("WordPress のサイトの /wp-admin を探りと数えた: %+v", d.Signals)
+	}
+}
+
+// 回遊だけで止まった相手は、その相手だけ締め出す（同じ IP のほかの人は巻き込まない）。
+func TestSoftBanIsPerClient(t *testing.T) {
+	e, clk := newTestEngine(nil)
+	ip := "111.188.72.200" // スマホの回線（大勢で 1 つの IP）
+	for i := range 40 {
+		p := fmt.Sprintf("/guess/%d", i)
+		d, c := eval(e, chromeReq(p, "document"), ip, realChromeTLS)
+		e.Observe(c, "example.com", p, 404, false, nil, d.Total)
+		clk.add(1500 * time.Millisecond)
+	}
+	if bans := e.Stats(); len(bans.ClientBans) != 1 || len(bans.Bans) != 0 {
+		t.Fatalf("その相手だけを締め出すはず: ip=%v client=%v", bans.Bans, bans.ClientBans)
+	}
+	// 同じ IP の別の人（別のブラウザ）は通る
+	other := iphoneReq("/", "document", "")
+	if d, _ := e.Evaluate(Input{R: other, IP: ip, Host: "example.com", Secure: true, TLS: &TLSInfo{GREASE: true}}); d.Banned {
+		t.Fatal("同じ IP のほかの人まで締め出した")
+	}
+}
+
+func TestLearnedPathsSurviveRestart(t *testing.T) {
+	dir := t.TempDir()
+	e, _ := newTestEngine(nil)
+	e.opt.LearnPath = dir + "/known.json"
+	d, c := eval(e, chromeReq("/", "document"), "203.0.113.5", realChromeTLS)
+	e.Observe(c, "example.com", "/", 200, true, []string{"/news/1", "/news/2"}, d.Total)
+	e.MarkWordPress("example.com")
+	if err := e.SaveLearned(); err != nil {
+		t.Fatal(err)
+	}
+	e2, _ := newTestEngine(nil) // 再起動
+	e2.opt.LearnPath = dir + "/known.json"
+	if n, err := e2.LoadLearned(); err != nil || n < 1 { // /news/1 と /news/2 は /news/{n} の 1 件
+		t.Fatalf("読めない: %d %v", n, err)
+	}
+	if !e2.known.Has("example.com", "/news/99") || !e2.known.IsWordPress("example.com") {
+		t.Fatal("覚えたことが再起動で消えた")
+	}
+}
