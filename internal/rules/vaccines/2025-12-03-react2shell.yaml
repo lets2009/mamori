@@ -1,0 +1,10 @@
+id: react2shell-2025
+name: React Server Components（Next.js）の Server Actions を使った乗っ取り（React2Shell）
+cve: [CVE-2025-55182]
+published: "2025-12-03"
+note: 公開されている手口（Next-Action ヘッダー付きの送信に __proto__ などを混ぜる）に合わせた簡易版。Next.js は更新が本筋。
+action: block
+any:
+  - methods: [POST]
+    headers: {Next-Action: ""}
+    body_regex: '(?i)(__proto__|"constructor"|:constructor:|\$\d+:__proto__)'

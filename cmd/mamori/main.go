@@ -19,6 +19,7 @@ import (
 	"mamori/internal/config"
 	"mamori/internal/detect"
 	"mamori/internal/proxy"
+	"mamori/internal/rules"
 )
 
 var version = "dev"
@@ -27,6 +28,7 @@ func main() {
 	cfgPath := flag.String("config", "/etc/mamori/mamori.yaml", "設定ファイル")
 	check := flag.Bool("check", false, "設定ファイルを検査して終わる")
 	showVer := flag.Bool("version", false, "版を表示")
+	listVac := flag.Bool("vaccines", false, "ワクチンの一覧と効き方を表示して終わる")
 	flag.Parse()
 	if *showVer {
 		fmt.Println("mamori", version)
@@ -36,8 +38,18 @@ func main() {
 	if err != nil {
 		log.Fatalf("設定: %v", err)
 	}
+	set, err := rules.New(cfg.Rules, cfg.Vaccines, cfg.VaccineDir)
+	if err != nil {
+		log.Fatalf("決まり・ワクチン: %v", err)
+	}
+	if *listVac {
+		for _, v := range set.Vaccines() {
+			fmt.Printf("%-10s %-8s %-32s %s %s\n", v.Published, v.Action, v.ID, v.Name, strings.Join(v.CVE, " "))
+		}
+		return
+	}
 	if *check {
-		fmt.Println("設定は正しく読めました")
+		fmt.Printf("設定は正しく読めました（決まり %d・ワクチン %d）\n", len(set.Rules()), len(set.Vaccines()))
 		return
 	}
 
@@ -50,6 +62,7 @@ func main() {
 		BlockScore: cfg.BlockScore, BanAfterBlocks: cfg.BanAfterBlocks,
 		BanDuration: time.Duration(cfg.BanMinutes) * time.Minute, MinChromeMajor: cfg.MinChromeMajor,
 		MinFirefoxMajor: cfg.MinFirefoxMajor, VerifyGoodBots: cfg.VerifyGoodBots, AllowCIDRs: allow,
+		LoginPaths: cfg.LoginPaths, LoginMaxPer10Min: cfg.LoginMaxPer10Min, LoginSurgePerMin: cfg.LoginSurgePerMin,
 	})
 	lg, err := proxy.OpenLogger(cfg.LogPath)
 	if err != nil {
@@ -57,7 +70,7 @@ func main() {
 	}
 	defer lg.Close()
 	reg := detect.NewTLSRegistry()
-	srv, err := proxy.New(cfg, eng, reg, lg)
+	srv, err := proxy.New(cfg, eng, set, reg, lg)
 	if err != nil {
 		log.Fatal(err)
 	}

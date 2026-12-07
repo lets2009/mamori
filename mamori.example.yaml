@@ -28,3 +28,26 @@ verify_good_bots: true               # Googlebot などを名乗る相手は逆�
 security_headers: true
 max_body_mb: 50
 log_path: /var/log/mamori/decisions.jsonl
+
+# ワクチン：効き方を変えるものだけ書く（block / observe / off）。一覧は mamori -vaccines
+vaccines:
+  wp-xmlrpc-multicall: observe
+vaccine_dir: /etc/mamori/vaccines.d   # 新しい穴のワクチンはここに YAML を置いて再起動
+body_scan_kb: 256                     # 本文を見るワクチンが読む先頭の大きさ
+
+# ログインの総当たり対策
+login_paths: [/login, /wp-login.php]
+login_max_per_10min: 10
+login_surge_per_min: 60
+
+# 自分で足す決まり（上から順に見る）
+rules:
+  - id: webhook
+    name: 決済の通知は通す
+    path: /stripe/webhook
+    action: allow
+  - id: admin-internal
+    name: 管理画面は社内だけ
+    path_prefix: /admin
+    not_cidrs: [100.64.0.0/10]
+    action: block

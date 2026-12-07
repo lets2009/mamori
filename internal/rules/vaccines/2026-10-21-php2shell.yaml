@@ -1,0 +1,11 @@
+id: php2shell-2026
+name: PHP の session.upload_progress を使った乗っ取り（php2shell）
+cve: [CVE-2026-109618, CVE-2026-109619]
+published: "2026-10-21"
+note: アップロードの進み具合の表示（session.upload_progress）を使うアプリでは誤検知になる。その場合だけ off にして、PHP の更新を急ぐ。
+action: block
+any:
+  - methods: [POST, PUT]
+    content_type: multipart/
+    body_regex: '(?i)name="?php_session_upload_progress'
+  - query_regex: '(?i)php_session_upload_progress'

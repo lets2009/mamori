@@ -1,0 +1,6 @@
+id: phpunit-eval-stdin-2017
+name: 公開フォルダに残った PHPUnit からの命令実行
+cve: [CVE-2017-9841]
+published: "2017-06-27"
+action: block
+path_regex: '(?i)/phpunit/.*eval-stdin\.php'

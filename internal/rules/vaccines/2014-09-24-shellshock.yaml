@@ -1,0 +1,6 @@
+id: shellshock-2014
+name: bash の環境変数を使った命令実行（Shellshock）
+cve: [CVE-2014-6271, CVE-2014-7169]
+published: "2014-09-24"
+action: block
+any_header_regex: '^\s*\(\s*\)\s*\{'

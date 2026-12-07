@@ -1,0 +1,8 @@
+id: ognl-injection-2022
+name: URL に式を埋め込む攻撃（Confluence の OGNL など）
+cve: [CVE-2022-26134, CVE-2021-26084, CVE-2017-5638]
+published: "2022-06-02"
+action: block
+any:
+  - path_regex: '(\$|%)\{.*\}'
+  - headers: {Content-Type: '(?i)(%\{|\$\{).*(ognl|java\.lang|@)'}

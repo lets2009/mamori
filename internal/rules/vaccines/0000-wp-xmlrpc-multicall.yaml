@@ -1,0 +1,7 @@
+id: wp-xmlrpc-multicall
+name: WordPress の xmlrpc.php で 1 回に大量のパスワードを試す
+note: CVE ではなく総当たりの手口。Jetpack などで xmlrpc の multicall を使う場合は observe にする。
+action: block
+methods: [POST]
+path_regex: '(?i)/xmlrpc\.php$'
+body_regex: '(?i)system\.multicall'

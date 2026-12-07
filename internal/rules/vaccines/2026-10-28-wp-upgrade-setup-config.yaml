@@ -1,0 +1,9 @@
+id: wp-upgrade-setup-config-2026
+name: WordPress 更新中の作業フォルダから wp-config.php を差し替える
+cve: [CVE-2026-119977]
+published: "2026-10-28"
+note: WordPress を新しく設置する間だけは setup-config.php を使うので off にする。
+action: block
+any:
+  - path_regex: '(?i)/wp-content/upgrade(-temp-backup)?/.*\.php'
+  - path_regex: '(?i)/wp-admin/setup-config\.php'

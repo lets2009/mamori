@@ -269,3 +269,70 @@ func newReq(method, target string, body io.Reader) *http.Request {
 	r.RequestURI = r.URL.RequestURI()
 	return r
 }
+
+func loginEngine() (*Engine, *clock) {
+	e, c := newTestEngine(nil)
+	e.opt.LoginPaths = []string{"/admins/login"}
+	e.opt.LoginMaxPer10Min = 10
+	e.opt.LoginSurgePerMin = 60
+	return e, c
+}
+
+func loginPost(cookie bool) *http.Request {
+	r := chromeReq("/admins/login", "document")
+	r.Method = "POST"
+	if cookie {
+		r.Header.Set("Cookie", "sid=1")
+		r.Header.Set("Referer", "https://example.com/admins/login")
+	}
+	return r
+}
+
+// 12/3 の第 2 波の形：約 900 の IP が、ログイン画面を見ずに 1 回ずつ送ってくる。
+func TestDistributedLoginBruteForce(t *testing.T) {
+	e, clk := loginEngine()
+	blocked := 0
+	for i := range 200 {
+		ip := fmt.Sprintf("198.18.%d.%d", i/250, i%250+1)
+		d, _ := eval(e, loginPost(false), ip, realChromeTLS)
+		if d.Block {
+			blocked++
+		}
+		clk.add(200 * time.Millisecond) // 1 分に 300 回
+	}
+	if blocked < 140 {
+		t.Fatalf("急増してからは止めるはず（200 回中 %d 回）", blocked)
+	}
+
+	// 同じ急増の最中でも、ログイン画面を見てから送る本物の利用者は止めない
+	d, c := eval(e, chromeReq("/admins/login", "document"), "203.0.113.50", realChromeTLS)
+	e.Observe(c, "example.com", "/admins/login", 200, true, []string{"/admins/login"}, d.Total)
+	clk.add(8 * time.Second)
+	if d, _ := eval(e, loginPost(true), "203.0.113.50", realChromeTLS); d.Block || d.Total != 0 {
+		t.Fatalf("本物の利用者を止めた: %+v", d.Signals)
+	}
+}
+
+func TestLoginFewColdPostsAreNotBlockedWithoutSurge(t *testing.T) {
+	e, clk := loginEngine()
+	for i := range 10 {
+		d, _ := eval(e, loginPost(false), fmt.Sprintf("198.18.0.%d", i+1), realChromeTLS)
+		if d.Block {
+			t.Fatalf("急増していないときは 1 回だけでは止めない: %+v", d.Signals)
+		}
+		clk.add(30 * time.Second)
+	}
+}
+
+func TestLoginRatePerClient(t *testing.T) {
+	e, clk := loginEngine()
+	d, c := eval(e, chromeReq("/admins/login", "document"), "203.0.113.60", realChromeTLS)
+	e.Observe(c, "example.com", "/admins/login", 200, true, []string{"/admins/login"}, d.Total)
+	for i := range 11 {
+		clk.add(20 * time.Second)
+		d, _ = eval(e, loginPost(true), "203.0.113.60", realChromeTLS)
+		if d.Block != (i == 10) {
+			t.Fatalf("%d 回目: block=%v %+v", i+1, d.Block, d.Signals)
+		}
+	}
+}

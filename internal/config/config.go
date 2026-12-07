@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"mamori/internal/rules"
 )
 
 // Site は 1 つの公開サイト（Host 名の組）と、その転送先。
@@ -39,6 +41,17 @@ type Config struct {
 	SecurityHeaders   bool     `yaml:"security_headers"`
 	MaxBodyMB         int      `yaml:"max_body_mb"`
 	LogPath           string   `yaml:"log_path"`
+
+	// 決まり・ワクチン
+	Rules      []*rules.Rule     `yaml:"rules"`
+	Vaccines   map[string]string `yaml:"vaccines"`    // ワクチンの id → block / observe / off
+	VaccineDir string            `yaml:"vaccine_dir"` // 追加のワクチンを置くフォルダ
+	BodyScanKB int               `yaml:"body_scan_kb"`
+
+	// ログインの総当たり対策（マスク）
+	LoginPaths       []string `yaml:"login_paths"`
+	LoginMaxPer10Min int      `yaml:"login_max_per_10min"`
+	LoginSurgePerMin int      `yaml:"login_surge_per_min"`
 }
 
 // Default は既定値を入れた設定。
@@ -58,6 +71,10 @@ func Default() *Config {
 		SecurityHeaders:   true,
 		MaxBodyMB:         50,
 		LogPath:           "-",
+		BodyScanKB:        256,
+		LoginPaths:        []string{"/login", "/wp-login.php", "/admin/login", "/admins/login", "/user/login", "/users/sign_in"},
+		LoginMaxPer10Min:  10,
+		LoginSurgePerMin:  60,
 	}
 }
 

@@ -1,0 +1,6 @@
+id: thinkphp-rce-2018
+name: ThinkPHP の関数呼び出し（中国系フレームワーク。日本でも大量に飛んでくる）
+cve: [CVE-2018-20062, CVE-2019-9082]
+published: "2018-12-10"
+action: block
+query_regex: '(?i)(invokefunction|call_user_func_array|\\think\\(app|request|container|template))'

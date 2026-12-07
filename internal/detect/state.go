@@ -40,6 +40,7 @@ type Client struct {
 	blocks     []time.Time
 	htmlPages  int
 	subres     int
+	loginPosts []time.Time
 }
 
 func (c *Client) addLinked(k string) {

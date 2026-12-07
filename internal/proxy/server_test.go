@@ -12,6 +12,7 @@ import (
 
 	"mamori/internal/config"
 	"mamori/internal/detect"
+	"mamori/internal/rules"
 )
 
 // 後ろのサーバー役：/ に 30 本のリンク、/p/N はページ、/echo は届いたヘッダーを返す。
@@ -44,6 +45,10 @@ func backend(t *testing.T) *httptest.Server {
 		fmt.Fprintf(w, "xff=%s|real=%s|orig=%s|host=%s", r.Header.Get("X-Forwarded-For"),
 			r.Header.Get("X-Real-Ip"), r.Header.Get("X-Original-Url"), r.Host)
 	})
+	mux.HandleFunc("/upload", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		fmt.Fprintf(w, "len=%d tail=%s", len(b), b[len(b)-8:])
+	})
 	s := httptest.NewServer(mux)
 	t.Cleanup(s.Close)
 	return s
@@ -62,7 +67,11 @@ func front(t *testing.T, mode string) (*httptest.Server, *Server) {
 	eng := detect.New(detect.Options{BlockScore: cfg.BlockScore, BanAfterBlocks: 3, BanDuration: time.Minute,
 		MinChromeMajor: 110, MinFirefoxMajor: 100})
 	lg, _ := OpenLogger("")
-	srv, err := New(cfg, eng, detect.NewTLSRegistry(), lg)
+	set, err := rules.New(cfg.Rules, cfg.Vaccines, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(cfg, eng, set, detect.NewTLSRegistry(), lg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,5 +177,43 @@ func TestObserveModeOnlyRecords(t *testing.T) {
 	}
 	if srv.Stats().Snapshot().WouldBlk == 0 {
 		t.Fatal("「止めるはず」を数えていない")
+	}
+}
+
+func post(t *testing.T, fs *httptest.Server, path, ctype, body string) (*http.Response, string) {
+	req, _ := http.NewRequest("POST", fs.URL+path, strings.NewReader(body))
+	req.Host = "example.com"
+	req.Header.Set("User-Agent", ffUA)
+	req.Header.Set("Accept", "text/html")
+	req.Header.Set("Accept-Language", "ja")
+	req.Header.Set("Content-Type", ctype)
+	resp, err := fs.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	return resp, string(b)
+}
+
+func TestVaccineBlocksPHP2ShellButUploadsPassIntact(t *testing.T) {
+	fs, srv := front(t, "enforce")
+	const ct = "multipart/form-data; boundary=XyZ"
+	// 1MB のファイル送信（本文の先頭 256KB を読んだあとも、全部が後ろへ届く）
+	big := "--XyZ\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.bin\"\r\n\r\n" +
+		strings.Repeat("A", 1<<20) + "\r\n--XyZ--END"
+	resp, body := post(t, fs, "/upload", ct, big)
+	if resp.StatusCode != 200 || body != fmt.Sprintf("len=%d tail=XyZ--END", len(big)) {
+		t.Fatalf("本文が欠けた: %d %s", resp.StatusCode, body)
+	}
+
+	// 同じ相手が php2shell の形を送ると止める（点数が積まれるので以後も止まる）
+	resp, _ = post(t, fs, "/upload", ct, "--XyZ\r\nContent-Disposition: form-data; name=\"PHP_SESSION_UPLOAD_PROGRESS\"\r\n\r\nx\r\n--XyZ--")
+	if resp.StatusCode != 403 {
+		t.Fatalf("php2shell の形は 403: %d", resp.StatusCode)
+	}
+	rec := srv.Stats().Snapshot().Recent[0]
+	if rec.Signals[len(rec.Signals)-1].Name != "vaccine:php2shell-2026" {
+		t.Fatalf("理由にワクチンが記録されていない: %+v", rec.Signals)
 	}
 }

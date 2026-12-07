@@ -1,0 +1,7 @@
+id: nextjs-middleware-bypass-2025
+name: Next.js の認証用 middleware を素通りさせるヘッダー
+cve: [CVE-2025-29927]
+published: "2025-03-21"
+note: x-middleware-subrequest は Next.js の内部用。外から届くことはない。
+action: block
+headers: {X-Middleware-Subrequest: ""}

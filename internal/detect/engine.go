@@ -13,6 +13,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
+	"sync"
 	"time"
 )
 
@@ -26,6 +28,10 @@ type Options struct {
 	AllowCIDRs      []*net.IPNet
 	Resolver        Resolver
 	MaxClients      int
+	// ログインの総当たり対策
+	LoginPaths       []string
+	LoginMaxPer10Min int
+	LoginSurgePerMin int
 }
 
 type Decision struct {
@@ -45,6 +51,10 @@ type Input struct {
 	IP   string
 	Host string // 小文字・ポートなし
 	TLS  *TLSInfo
+	// Extra は決まり・ワクチンで当たった分（振る舞いの点数として積む）
+	Extra []Signal
+	// ForceBlock は決まり・ワクチンで「止める」に当たったとき
+	ForceBlock bool
 }
 
 type Engine struct {
@@ -53,6 +63,29 @@ type Engine struct {
 	known *Known
 	bots  *BotVerifier
 	now   func() time.Time
+	login loginCounter
+}
+
+// loginCounter はサイト全体のログイン送信の数（分ごと）。分散した総当たりを見つける。
+type loginCounter struct {
+	mu        sync.Mutex
+	minute    int64
+	cur, prev int
+}
+
+func (l *loginCounter) add(now time.Time) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	m := now.Unix() / 60
+	switch {
+	case m == l.minute:
+	case m == l.minute+1:
+		l.prev, l.cur, l.minute = l.cur, 0, m
+	default:
+		l.prev, l.cur, l.minute = 0, 0, m
+	}
+	l.cur++
+	return max(l.cur, l.prev)
 }
 
 func New(opt Options) *Engine {
@@ -116,8 +149,8 @@ func (e *Engine) Evaluate(in Input) (Decision, *Client) {
 			c.mu.Unlock()
 			return Decision{VerifiedBot: true}, c
 		}
-		d := Decision{Signals: []Signal{{"fake_good_bot", 20, Static}}}
-		return e.finish(c, d, now, 20, 0, in.IP), c
+		d := Decision{Signals: append([]Signal{{"fake_good_bot", 20, Static}}, in.Extra...)}
+		return e.finish(c, d, now, 20, sumScore(in.Extra), in.IP, in.ForceBlock), c
 	}
 
 	ua := ParseUA(uaStr)
@@ -126,6 +159,10 @@ func (e *Engine) Evaluate(in Input) (Decision, *Client) {
 	c.mu.Lock()
 	sig = append(sig, e.behaviorSignals(c, in, path, now)...)
 	c.mu.Unlock()
+	for _, x := range in.Extra {
+		x.Kind = Behavior
+		sig = append(sig, x)
+	}
 
 	var st, bh int
 	for _, s := range sig {
@@ -135,10 +172,18 @@ func (e *Engine) Evaluate(in Input) (Decision, *Client) {
 			bh += s.Score
 		}
 	}
-	return e.finish(c, Decision{Signals: sig}, now, st, bh, in.IP), c
+	return e.finish(c, Decision{Signals: sig}, now, st, bh, in.IP, in.ForceBlock), c
 }
 
-func (e *Engine) finish(c *Client, d Decision, now time.Time, static, reqBehavior int, ip string) Decision {
+func sumScore(s []Signal) int {
+	n := 0
+	for _, x := range s {
+		n += x.Score
+	}
+	return n
+}
+
+func (e *Engine) finish(c *Client, d Decision, now time.Time, static, reqBehavior int, ip string, force bool) Decision {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.behaviorAt.IsZero() {
@@ -151,7 +196,7 @@ func (e *Engine) finish(c *Client, d Decision, now time.Time, static, reqBehavio
 	d.Static = static
 	d.Behavior = int(math.Round(c.behavior))
 	d.Total = d.Static + d.Behavior
-	d.Block = d.Total >= e.opt.BlockScore
+	d.Block = force || d.Total >= e.opt.BlockScore
 	if d.Block && e.opt.BanAfterBlocks > 0 {
 		kept := c.blocks[:0]
 		for _, t := range c.blocks {
@@ -185,7 +230,7 @@ func (e *Engine) behaviorSignals(c *Client, in Input, path string, now time.Time
 	known := e.known.Has(in.Host, path)
 	if IsHardProbe(path) {
 		add("probe_path", 10)
-	} else if hasPrefixFold(path, softProbes) && !known {
+	} else if hasSegmentPrefixFold(path, softProbes) && !known && !slices.Contains(e.opt.LoginPaths, path) {
 		add("admin_probe", 6)
 	}
 	if hasInjection(r) {
@@ -215,6 +260,31 @@ func (e *Engine) behaviorSignals(c *Client, in Input, path string, now time.Time
 	// ページを一度も見ずに、Cookie も Referer も無くいきなり送信
 	if r.Method == "POST" && c.htmlPages == 0 && r.Header.Get("Cookie") == "" && r.Referer() == "" {
 		add("post_cold", 4)
+	}
+
+	if r.Method == "POST" && slices.Contains(e.opt.LoginPaths, path) {
+		// ログイン画面（そのフォームの送信先）を見せていない相手が、いきなりログインを送ってくる。
+		// 分散した総当たりはこの形になる。サイト全体でログイン送信が急に増えているときは即座に止める。
+		surge := e.opt.LoginSurgePerMin > 0 && e.login.add(now) >= e.opt.LoginSurgePerMin
+		_, sawForm := c.linked[key]
+		_, sawPage := c.requested[key]
+		if !sawForm && !sawPage {
+			if surge {
+				add("login_cold_surge", 12)
+			} else {
+				add("login_cold", 6)
+			}
+		}
+		kept := c.loginPosts[:0]
+		for _, t := range c.loginPosts {
+			if now.Sub(t) < 10*time.Minute {
+				kept = append(kept, t)
+			}
+		}
+		c.loginPosts = append(kept, now)
+		if e.opt.LoginMaxPer10Min > 0 && len(c.loginPosts) > e.opt.LoginMaxPer10Min {
+			add("login_rate", 12)
+		}
 	}
 
 	if nav {

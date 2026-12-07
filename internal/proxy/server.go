@@ -19,6 +19,7 @@ import (
 
 	"mamori/internal/config"
 	"mamori/internal/detect"
+	"mamori/internal/rules"
 )
 
 const maxHTMLScan = 2 << 20 // リンクを読む HTML の上限（2MB）
@@ -26,6 +27,7 @@ const maxHTMLScan = 2 << 20 // リンクを読む HTML の上限（2MB）
 type Server struct {
 	cfg     *config.Config
 	engine  *detect.Engine
+	rules   *rules.Set
 	tlsReg  *detect.TLSRegistry
 	sites   map[string]*httputil.ReverseProxy
 	log     *Logger
@@ -43,8 +45,8 @@ type reqCtx struct {
 	tls    bool
 }
 
-func New(cfg *config.Config, eng *detect.Engine, reg *detect.TLSRegistry, lg *Logger) (*Server, error) {
-	s := &Server{cfg: cfg, engine: eng, tlsReg: reg, sites: map[string]*httputil.ReverseProxy{},
+func New(cfg *config.Config, eng *detect.Engine, set *rules.Set, reg *detect.TLSRegistry, lg *Logger) (*Server, error) {
+	s := &Server{cfg: cfg, engine: eng, rules: set, tlsReg: reg, sites: map[string]*httputil.ReverseProxy{},
 		log: lg, stats: NewStats(), enforce: cfg.Mode == "enforce"}
 	for _, site := range cfg.Sites {
 		target, err := url.Parse(site.Backend)
@@ -117,7 +119,34 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.TLS != nil {
 		tinfo = s.tlsReg.Get(r.RemoteAddr)
 	}
-	d, client := s.engine.Evaluate(detect.Input{R: r, IP: ip, Host: host, TLS: tinfo})
+	if s.cfg.MaxBodyMB > 0 && r.Body != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, int64(s.cfg.MaxBodyMB)<<20)
+	}
+
+	// 決まり・ワクチン（本文に条件があるものは、本文の先頭だけ読んで戻す）
+	var body []byte
+	if s.rules.NeedsBody(r) {
+		orig := r.Body
+		body, _ = io.ReadAll(io.LimitReader(orig, int64(s.cfg.BodyScanKB)<<10))
+		r.Body = readCloser{io.MultiReader(bytes.NewReader(body), orig), orig}
+	}
+	rr := s.rules.Check(&rules.Req{R: r, IP: net.ParseIP(ip), Host: host, Body: body})
+	var extra []detect.Signal
+	for _, h := range rr.Hits {
+		extra = append(extra, detect.Signal{Name: h.SignalName(), Score: h.Score, Kind: detect.Behavior})
+	}
+
+	var d detect.Decision
+	var client *detect.Client
+	if rr.Allow {
+		d = detect.Decision{Allowlisted: true, Signals: extra}
+	} else {
+		d, client = s.engine.Evaluate(detect.Input{R: r, IP: ip, Host: host, TLS: tinfo, Extra: extra, ForceBlock: rr.Block})
+		if rr.Block && !d.Block { // 許可した IP からでも、ワクチン・決まりの「止める」は効かせる
+			d.Block = true
+			d.Signals = append(d.Signals, extra...)
+		}
+	}
 
 	action := "allow"
 	switch {
@@ -146,16 +175,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.cfg.MaxBodyMB > 0 && r.Body != nil {
-		r.Body = http.MaxBytesReader(w, r.Body, int64(s.cfg.MaxBodyMB)<<20)
-	}
 	rc := &reqCtx{client: client, host: host, path: r.URL.Path, total: d.Total, tls: r.TLS != nil}
 	rec := &statusRecorder{ResponseWriter: w, status: 200}
 	rp.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), ctxKey{}, rc)))
 
 	entry.Status = rec.status
 	s.stats.Add(action, false, d.NewBan)
-	if d.Total > 0 || action != "allow" {
+	if d.Total > 0 || action != "allow" || len(d.Signals) > 0 {
 		s.stats.AddSignals(d.Signals)
 		s.stats.Recent(entry)
 		s.log.Write(entry)

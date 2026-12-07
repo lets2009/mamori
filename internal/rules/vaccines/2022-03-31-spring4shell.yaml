@@ -1,0 +1,9 @@
+id: spring4shell-2022
+name: Spring Framework の ClassLoader 書き換え（Spring4Shell）
+cve: [CVE-2022-22965]
+published: "2022-03-31"
+action: block
+any:
+  - query_regex: '(?i)class\.(module\.)?classloader'
+  - methods: [POST, PUT, PATCH]
+    body_regex: '(?i)class\.(module\.)?classloader'

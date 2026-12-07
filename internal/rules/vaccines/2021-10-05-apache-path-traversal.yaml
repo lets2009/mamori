@@ -1,0 +1,6 @@
+id: apache-path-traversal-2021
+name: Apache 2.4.49/50 のパスの抜け道（エンコードした ..）
+cve: [CVE-2021-41773, CVE-2021-42013]
+published: "2021-10-05"
+action: block
+raw_regex: '(?i)(/\.%2e/|/%2e%2e/|/%2e\./|%%32%65|\.%%32%65|%c0%ae)'

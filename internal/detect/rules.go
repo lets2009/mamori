@@ -52,6 +52,9 @@ var SignalNames = map[string]string{
 	"referer_unseen":             "見ていないページから来たと名乗る",
 	"too_fast":                   "人では無理な速さでページを移る",
 	"post_cold":                  "ページを見ずにいきなり送信してくる",
+	"login_cold":                 "ログイン画面を見ずにいきなりログインを送る",
+	"login_cold_surge":           "ログイン画面を見ずにログイン（サイト全体で総当たりが急増中）",
+	"login_rate":                 "ログインの送信が多すぎる（10 分あたり）",
 }
 
 // staticSignals はリクエストの見た目から「普通はありえない」を探す。
@@ -138,6 +141,17 @@ func hasPrefixFold(p string, list []string) bool {
 	lp := strings.ToLower(p)
 	for _, x := range list {
 		if strings.HasPrefix(lp, x) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasSegmentPrefixFold は / の区切りで前方一致を見る（/admin は /admins に当たらない）。
+func hasSegmentPrefixFold(p string, list []string) bool {
+	lp := strings.ToLower(p)
+	for _, x := range list {
+		if lp == x || strings.HasPrefix(lp, strings.TrimSuffix(x, "/")+"/") {
 			return true
 		}
 	}

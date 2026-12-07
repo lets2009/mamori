@@ -1,0 +1,8 @@
+id: php-cgi-argument-2024
+name: PHP-CGI の引数の差し込み（Windows の文字変換を使う）
+cve: [CVE-2024-4577, CVE-2012-1823]
+published: "2024-06-06"
+action: block
+any:
+  - raw_regex: '(?i)\?(-|%ad|%2d)[dsncb](\+|%20|%2b|$)'
+  - query_regex: '(?i)(allow_url_include|auto_prepend_file)\s*='

@@ -1,0 +1,10 @@
+id: log4shell-2021
+name: Log4j の JNDI 呼び出し（Log4Shell）
+cve: [CVE-2021-44228, CVE-2021-45046]
+published: "2021-12-10"
+action: block
+any:
+  - any_header_regex: '(?i)\$\{(jndi|lower:|upper:|env:|sys:|::-|\$\{|date:)'
+  - raw_regex: '(?i)(\$|%24)(\{|%7b)(jndi|lower|upper|env|sys|::-|\$|%24)'
+  - methods: [POST, PUT, PATCH]
+    body_regex: '(?i)\$\{(jndi|lower:|upper:|::-|\$\{)'
