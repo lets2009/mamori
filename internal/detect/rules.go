@@ -58,7 +58,7 @@ var SignalNames = map[string]string{
 }
 
 // staticSignals はリクエストの見た目から「普通はありえない」を探す。
-func staticSignals(r *http.Request, ua UA, t *TLSInfo, minChrome, minFirefox int) []Signal {
+func staticSignals(r *http.Request, ua UA, t *TLSInfo, secure bool, minChrome, minFirefox int) []Signal {
 	var s []Signal
 	add := func(name string, score int) { s = append(s, Signal{name, score, Static}) }
 	h := r.Header
@@ -85,7 +85,6 @@ func staticSignals(r *http.Request, ua UA, t *TLSInfo, minChrome, minFirefox int
 	}
 
 	// Sec-Fetch-* と Client Hints は HTTPS のときだけ送られる。
-	secure := r.TLS != nil
 	if secure {
 		modern := (ua.Family == FamChromium && ua.Major >= 80) ||
 			(ua.Family == FamFirefox && ua.Major >= 90) ||

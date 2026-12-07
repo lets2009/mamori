@@ -20,7 +20,7 @@ import (
 //
 // 書き換えの守り：管理画面は外から見えない場所に置く前提だが、管理する人のブラウザを踏み台にした
 // 書き換え（CSRF・DNS リバインディング）を防ぐため、
-//   - Host が IP アドレスか localhost でなければ断る（リバインディングは自分のドメイン名で来る）
+//   - Host が IP アドレス・localhost・Tailscale の名前でなければ断る（リバインディングは自分のドメイン名で来る）
 //   - 画面に埋め込んだ合言葉（X-Mamori-Token）と JSON の本文を必須にする（ほかのサイトのフォームからは送れない）
 //   - ブラウザが別サイトからと言っている（Sec-Fetch-Site）なら断る
 func AdminHandler(s *Server, eng *detect.Engine) http.Handler {
@@ -73,8 +73,10 @@ func (s *Server) netStatus() *netvac.Status {
 func guardAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := detect.StripPort(r.Host)
-		if net.ParseIP(h) == nil && h != "localhost" {
-			http.Error(w, "管理画面は IP アドレスか localhost で開いてください", http.StatusMisdirectedRequest)
+		// IP・localhost・点の無い名前（Tailscale の MagicDNS）・*.ts.net だけ。
+		// 外のドメイン名を 127.0.0.1 などに向ける攻撃（DNS リバインディング）は、点のあるふつうのドメイン名で来る。
+		if net.ParseIP(h) == nil && h != "localhost" && strings.Contains(h, ".") && !strings.HasSuffix(h, ".ts.net") {
+			http.Error(w, "管理画面は IP アドレスか Tailscale の名前で開いてください", http.StatusMisdirectedRequest)
 			return
 		}
 		next.ServeHTTP(w, r)

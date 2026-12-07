@@ -32,16 +32,19 @@ type Config struct {
 	Sites             []Site   `yaml:"sites"`
 	RejectUnknownHost bool     `yaml:"reject_unknown_host"`
 	AllowCIDRs        []string `yaml:"allow_cidrs"`
-	BlockScore        int      `yaml:"block_score"`
-	BanAfterBlocks    int      `yaml:"ban_after_blocks"`
-	BanMinutes        int      `yaml:"ban_minutes"`
-	MinChromeMajor    int      `yaml:"min_chrome_major"`
-	MinFirefoxMajor   int      `yaml:"min_firefox_major"`
-	VerifyGoodBots    bool     `yaml:"verify_good_bots"`
-	SecurityHeaders   bool     `yaml:"security_headers"`
-	MaxBodyMB         int      `yaml:"max_body_mb"`
-	LogPath           string   `yaml:"log_path"`
-	StatePath         string   `yaml:"state_path"` // 管理画面で変えた設定の保存先（既定は設定ファイルの隣）
+	// TrustedProxies は mamori の前に別の HTTPS の入口（nginx など）があるときの、その入口の IP の範囲。
+	// ここから来たときだけ X-Real-IP を本当の接続元、X-Forwarded-Proto: https を HTTPS として信じる。
+	TrustedProxies  []string `yaml:"trusted_proxies"`
+	BlockScore      int      `yaml:"block_score"`
+	BanAfterBlocks  int      `yaml:"ban_after_blocks"`
+	BanMinutes      int      `yaml:"ban_minutes"`
+	MinChromeMajor  int      `yaml:"min_chrome_major"`
+	MinFirefoxMajor int      `yaml:"min_firefox_major"`
+	VerifyGoodBots  bool     `yaml:"verify_good_bots"`
+	SecurityHeaders bool     `yaml:"security_headers"`
+	MaxBodyMB       int      `yaml:"max_body_mb"`
+	LogPath         string   `yaml:"log_path"`
+	StatePath       string   `yaml:"state_path"` // 管理画面で変えた設定の保存先（既定は設定ファイルの隣）
 
 	// 決まり・ワクチン
 	Rules      []*rules.Rule     `yaml:"rules"`
@@ -127,6 +130,11 @@ func (c *Config) Validate() error {
 	}
 	if c.ListenHTTPS != "" && c.TLSCert == "" {
 		return errors.New("listen_https には tls_cert / tls_key が必要です")
+	}
+	for _, s := range c.TrustedProxies {
+		if _, _, err := net.ParseCIDR(s); err != nil {
+			return fmt.Errorf("trusted_proxies の %q が正しくありません", s)
+		}
 	}
 	for _, s := range c.AllowCIDRs {
 		if _, _, err := net.ParseCIDR(s); err != nil {

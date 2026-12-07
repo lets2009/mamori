@@ -53,6 +53,8 @@ type Input struct {
 	IP   string
 	Host string // 小文字・ポートなし
 	TLS  *TLSInfo
+	// Secure は HTTPS で来たか（前に nginx がいるときは r.TLS が無いので、こちらで渡す）
+	Secure bool
 	// Extra は決まり・ワクチンで当たった分（振る舞いの点数として積む）
 	Extra []Signal
 	// ForceBlock は決まり・ワクチンで「止める」に当たったとき
@@ -159,7 +161,7 @@ func (e *Engine) Evaluate(in Input) (Decision, *Client) {
 	}
 
 	ua := ParseUA(uaStr)
-	sig := staticSignals(r, ua, in.TLS, e.opt.MinChromeMajor, e.opt.MinFirefoxMajor)
+	sig := staticSignals(r, ua, in.TLS, in.Secure || r.TLS != nil, e.opt.MinChromeMajor, e.opt.MinFirefoxMajor)
 
 	c.mu.Lock()
 	sig = append(sig, e.behaviorSignals(c, in, path, now)...)

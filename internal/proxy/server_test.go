@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -216,5 +217,31 @@ func TestVaccineBlocksPHP2ShellButUploadsPassIntact(t *testing.T) {
 	rec := srv.Stats().Snapshot().Recent[0]
 	if rec.Signals[len(rec.Signals)-1].Name != "vaccine:php2shell-2026" {
 		t.Fatalf("理由にワクチンが記録されていない: %+v", rec.Signals)
+	}
+}
+
+// 前に nginx がいる構成：信じてよい入口から来た X-Real-IP だけを本当の接続元として使う。
+func TestTrustedProxyRealIP(t *testing.T) {
+	fs, srv := front(t, "enforce")
+	h := map[string]string{"X-Real-IP": "203.0.113.9", "X-Forwarded-Proto": "https"}
+	_, body := get(t, fs, "example.com", "/echo", ffUA, h)
+	if !strings.Contains(body, "real=127.0.0.1") {
+		t.Fatalf("信じていない相手の X-Real-IP を使った: %s", body)
+	}
+	_, n, _ := net.ParseCIDR("127.0.0.0/8")
+	srv.trusted = []*net.IPNet{n}
+	_, body = get(t, fs, "example.com", "/echo", ffUA, h)
+	if !strings.Contains(body, "real=203.0.113.9") || !strings.Contains(body, "xff=203.0.113.9|") {
+		t.Fatalf("入口が付けた本当の接続元が後ろへ渡っていない: %s", body)
+	}
+	// 締め出しも本当の接続元で数える（入口の IP で全員を締め出さない）
+	for _, p := range []string{"/.env", "/.git/config", "/wp-config.php", "/.aws/credentials"} {
+		get(t, fs, "example.com", p, "Go-http-client/1.1", map[string]string{"X-Real-IP": "198.51.100.66"})
+	}
+	if resp, _ := get(t, fs, "example.com", "/echo", ffUA, h); resp.StatusCode != 200 {
+		t.Fatalf("別の人まで締め出された: %d", resp.StatusCode)
+	}
+	if _, ok := srv.engine.Stats().Bans["198.51.100.66"]; !ok {
+		t.Fatalf("探りに来た本人が締め出されていない: %v", srv.engine.Stats().Bans)
 	}
 }

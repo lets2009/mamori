@@ -33,6 +33,7 @@ type Server struct {
 	rules   *rules.Set
 	tlsReg  *detect.TLSRegistry
 	sites   map[string]*httputil.ReverseProxy
+	trusted []*net.IPNet
 	log     *Logger
 	stats   *Stats
 	sw      *detect.Switches
@@ -55,6 +56,7 @@ func (s *Server) Mode() string {
 type ctxKey struct{}
 
 type reqCtx struct {
+	ip     string // 本当の接続元
 	client *detect.Client
 	host   string
 	path   string
@@ -66,6 +68,10 @@ func New(cfg *config.Config, eng *detect.Engine, set *rules.Set, sw *detect.Swit
 	s := &Server{cfg: cfg, engine: eng, rules: set, sw: sw, tlsReg: reg, sites: map[string]*httputil.ReverseProxy{},
 		log: lg, stats: NewStats(), token: newID() + newID()}
 	s.enforce.Store(cfg.Mode == "enforce")
+	for _, c := range cfg.TrustedProxies {
+		_, n, _ := net.ParseCIDR(c)
+		s.trusted = append(s.trusted, n)
+	}
 	for _, site := range cfg.Sites {
 		target, err := url.Parse(site.Backend)
 		if err != nil {
@@ -105,8 +111,20 @@ func (s *Server) rewrite(pr *httputil.ProxyRequest, target *url.URL) {
 	}
 	pr.SetURL(target)
 	pr.Out.Host = pr.In.Host // 後ろのバーチャルホストはそのまま
-	pr.SetXForwarded()
 	ip, _, _ := net.SplitHostPort(pr.In.RemoteAddr)
+	proto := "http"
+	if pr.In.TLS != nil {
+		proto = "https"
+	}
+	if rc, ok := pr.In.Context().Value(ctxKey{}).(*reqCtx); ok {
+		ip = rc.ip
+		if rc.tls {
+			proto = "https"
+		}
+	}
+	pr.Out.Header.Set("X-Forwarded-For", ip)
+	pr.Out.Header.Set("X-Forwarded-Host", pr.In.Host)
+	pr.Out.Header.Set("X-Forwarded-Proto", proto)
 	pr.Out.Header.Set("X-Real-IP", ip)
 	// リンクを読むため、圧縮は gzip だけにしてもらう（br などは読めない）
 	if ae := pr.In.Header.Get("Accept-Encoding"); strings.Contains(strings.ToLower(ae), "gzip") {
@@ -120,7 +138,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	host := detect.StripPort(r.Host)
 	rp := s.sites[host]
-	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+	ip, secure := s.clientOf(r)
 	if rp == nil {
 		s.stats.Add("unknown_host", false, false)
 		s.log.Write(Entry{Time: start, IP: ip, Host: r.Host, Method: r.Method, Path: r.URL.Path,
@@ -162,7 +180,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if rr.Allow {
 		d = detect.Decision{Allowlisted: true, Signals: extra}
 	} else {
-		d, client = s.engine.Evaluate(detect.Input{R: r, IP: ip, Host: host, TLS: tinfo, Extra: extra, ForceBlock: rr.Block})
+		d, client = s.engine.Evaluate(detect.Input{R: r, IP: ip, Host: host, TLS: tinfo, Secure: secure, Extra: extra, ForceBlock: rr.Block})
 		if rr.Block && !d.Block { // 許可した IP からでも、ワクチン・決まりの「止める」は効かせる
 			d.Block = true
 			d.Signals = append(d.Signals, extra...)
@@ -197,7 +215,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rc := &reqCtx{client: client, host: host, path: r.URL.Path, total: d.Total, tls: r.TLS != nil}
+	rc := &reqCtx{ip: ip, client: client, host: host, path: r.URL.Path, total: d.Total, tls: secure}
 	rec := &statusRecorder{ResponseWriter: w, status: 200}
 	rp.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), ctxKey{}, rc)))
 
@@ -208,6 +226,26 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.stats.Recent(entry)
 		s.log.Write(entry)
 	}
+}
+
+// clientOf は本当の接続元と HTTPS かどうかを返す。信じてよい入口（trusted_proxies）から来たときだけ、
+// その入口が付けた X-Real-IP・X-Forwarded-Proto を使う（ほかから来た同じヘッダーは偽物として無視する）。
+func (s *Server) clientOf(r *http.Request) (string, bool) {
+	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+	secure := r.TLS != nil
+	if p := net.ParseIP(ip); p != nil {
+		for _, n := range s.trusted {
+			if !n.Contains(p) {
+				continue
+			}
+			if real := net.ParseIP(strings.TrimSpace(r.Header.Get("X-Real-IP"))); real != nil {
+				ip = real.String()
+			}
+			secure = secure || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+			break
+		}
+	}
+	return ip, secure
 }
 
 func (s *Server) modifyResponse(resp *http.Response) error {
