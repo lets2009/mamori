@@ -21,6 +21,7 @@ import (
 
 	"mamori/internal/config"
 	"mamori/internal/detect"
+	"mamori/internal/netvac"
 	"mamori/internal/rules"
 )
 
@@ -35,6 +36,7 @@ type Server struct {
 	log     *Logger
 	stats   *Stats
 	sw      *detect.Switches
+	net     *netvac.Manager // nil なら通信の層のワクチンは使わない
 	enforce atomic.Bool
 
 	stateMu   sync.Mutex
@@ -85,6 +87,9 @@ func New(cfg *config.Config, eng *detect.Engine, set *rules.Set, sw *detect.Swit
 }
 
 func (s *Server) Stats() *Stats { return s.stats }
+
+// SetNet は通信の層のワクチンをつなぐ。
+func (s *Server) SetNet(m *netvac.Manager) { s.net = m }
 
 // 外から届いたら捨てるヘッダー。後ろのアプリが「信頼できる転送元が付けた」と誤解しやすいもの。
 var spoofableHeaders = []string{

@@ -36,6 +36,10 @@ vaccine_dir: /etc/mamori/vaccines.d   # 新しい穴のワクチンはここに 
 body_scan_kb: 1024                    # 本文を見るワクチンが読む先頭の大きさ（Next.js の上限 1MB に合わせる）
 state_path: /var/lib/mamori/state.json # 管理画面で切り替えたものの保存先
 
+# 通信の層のワクチン（nftables・Linux で root か CAP_NET_ADMIN が要る）
+packet_vaccines: true
+net_vaccines: {}                      # 例: {cve-2026-98432-ipv4-tcp-options: observe}
+
 # ログインの総当たり対策
 login_paths: [/login, /wp-login.php]
 login_max_per_10min: 10

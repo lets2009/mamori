@@ -19,6 +19,7 @@ import (
 
 	"mamori/internal/config"
 	"mamori/internal/detect"
+	"mamori/internal/netvac"
 	"mamori/internal/proxy"
 	"mamori/internal/rules"
 )
@@ -30,6 +31,7 @@ func main() {
 	check := flag.Bool("check", false, "設定ファイルを検査して終わる")
 	showVer := flag.Bool("version", false, "版を表示")
 	listVac := flag.Bool("vaccines", false, "ワクチンの一覧と効き方を表示して終わる")
+	netClear := flag.Bool("net-clear", false, "通信の層のワクチン（nftables のテーブル inet mamori）を外して終わる")
 	flag.Parse()
 	if *showVer {
 		fmt.Println("mamori", version)
@@ -43,9 +45,27 @@ func main() {
 	if err != nil {
 		log.Fatalf("決まり・ワクチン: %v", err)
 	}
+	var nm *netvac.Manager
+	if cfg.PacketVaccines {
+		if nm, err = netvac.New(cfg.VaccineDir, cfg.NetVaccines, netvac.NFT{}, ""); err != nil {
+			log.Fatalf("通信の層のワクチン: %v", err)
+		}
+	}
+	if *netClear {
+		if err := (netvac.NFT{}).Delete(); err != nil {
+			log.Fatalf("外せません: %v", err)
+		}
+		fmt.Println("テーブル inet mamori を外しました")
+		return
+	}
 	if *listVac {
 		for _, v := range set.Vaccines() {
 			fmt.Printf("%-10s %-8s %-32s %s %s\n", v.Published, v.Action, v.ID, v.Name, strings.Join(v.CVE, " "))
+		}
+		if nm != nil {
+			for _, v := range nm.Status().Vaccines {
+				fmt.Printf("%-10s %-8s %-32s [通信の層] %s %s\n", v.Published, v.Action, v.ID, v.Name, strings.Join(v.CVE, " "))
+			}
 		}
 		return
 	}
@@ -86,6 +106,7 @@ func main() {
 	if statePath == "-" { // 保存しない
 		statePath = ""
 	}
+	srv.SetNet(nm)
 	if err := srv.LoadState(statePath); err != nil {
 		log.Fatalf("管理画面の設定: %v", err)
 	}
@@ -93,6 +114,15 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	go eng.Run(ctx)
+	if nm != nil {
+		if err := nm.Sync(); err != nil {
+			log.Printf("通信の層のワクチンを入れられません（HTTP の守りは動きます）: %v", err)
+		}
+		for _, v := range nm.Status().Vaccines {
+			log.Printf("通信の層のワクチン %s: %s", v.ID, v.Status)
+		}
+		go nm.Run(ctx)
+	}
 
 	forget := func(c net.Conn, st http.ConnState) {
 		if st == http.StateClosed || st == http.StateHijacked {

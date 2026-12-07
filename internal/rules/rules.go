@@ -271,6 +271,7 @@ func (c *Cond) match(q *Req) bool {
 // Rule は決まり 1 つ、またはワクチン 1 本。
 type Rule struct {
 	ID        string   `yaml:"id"`
+	Layer     string   `yaml:"layer,omitempty"` // packet は通信の層のワクチン（netvac が扱う）
 	Name      string   `yaml:"name"`
 	CVE       []string `yaml:"cve,omitempty"`
 	Published string   `yaml:"published,omitempty"` // 脆弱性が公表された日
@@ -392,6 +393,9 @@ func parseVaccines(b []byte, src string) ([]*Rule, error) {
 				return out, nil
 			}
 			return nil, fmt.Errorf("%s: %w", src, err)
+		}
+		if r.Layer == "packet" {
+			continue
 		}
 		if r.ID == "" {
 			return nil, fmt.Errorf("%s: ワクチンには id が必要です", src)

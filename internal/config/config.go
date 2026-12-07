@@ -49,6 +49,10 @@ type Config struct {
 	VaccineDir string            `yaml:"vaccine_dir"` // 追加のワクチンを置くフォルダ
 	BodyScanKB int               `yaml:"body_scan_kb"`
 
+	// 通信の層のワクチン（nftables。Linux で root か CAP_NET_ADMIN が要る）
+	PacketVaccines bool              `yaml:"packet_vaccines"`
+	NetVaccines    map[string]string `yaml:"net_vaccines"` // id → block / observe / off
+
 	// ログインの総当たり対策（マスク）
 	LoginPaths       []string `yaml:"login_paths"`
 	LoginMaxPer10Min int      `yaml:"login_max_per_10min"`
@@ -72,7 +76,8 @@ func Default() *Config {
 		SecurityHeaders:   true,
 		MaxBodyMB:         50,
 		LogPath:           "-",
-		BodyScanKB:        1024, // Next.js の Server Actions の上限（既定 1MB）まで読めば、詰め物で逃げられない
+		BodyScanKB:        1024,
+		PacketVaccines:    true, // Next.js の Server Actions の上限（既定 1MB）まで読めば、詰め物で逃げられない
 		LoginPaths:        []string{"/login", "/wp-login.php", "/admin/login", "/admins/login", "/user/login", "/users/sign_in"},
 		LoginMaxPer10Min:  10,
 		LoginSurgePerMin:  60,

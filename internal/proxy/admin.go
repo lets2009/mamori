@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"mamori/internal/detect"
+	"mamori/internal/netvac"
 	"mamori/internal/rules"
 )
 
@@ -43,7 +44,8 @@ func AdminHandler(s *Server, eng *detect.Engine) http.Handler {
 			Switches []detect.SwitchInfo `json:"switches"`
 			Vaccines []rules.Info        `json:"vaccines"`
 			Rules    []rules.Info        `json:"rules"`
-		}{s.stats.Snapshot(), eng.Stats(), s.Mode(), s.sw.List(), s.rules.Vaccines(), s.rules.Rules()})
+			Net      *netvac.Status      `json:"net_vaccines,omitempty"`
+		}{s.stats.Snapshot(), eng.Stats(), s.Mode(), s.sw.List(), s.rules.Vaccines(), s.rules.Rules(), s.netStatus()})
 	})
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -53,11 +55,19 @@ func AdminHandler(s *Server, eng *detect.Engine) http.Handler {
 		tmpl.Execute(w, map[string]any{
 			"S": s.stats.Snapshot(), "E": eng.Stats(), "Mode": s.Mode(), "Token": s.token,
 			"V": s.rules.Vaccines(), "R": s.rules.Rules(), "Sw": s.sw.List(), "Cfg": s.cfg,
-			"Saved": s.statePath != "",
+			"Saved": s.statePath != "", "Net": s.netStatus(),
 		})
 	})
 	mux.HandleFunc("POST /api/set", s.apiSet)
 	return guardAdmin(mux)
+}
+
+func (s *Server) netStatus() *netvac.Status {
+	if s.net == nil {
+		return nil
+	}
+	st := s.net.Status()
+	return &st
 }
 
 func guardAdmin(next http.Handler) http.Handler {
@@ -123,6 +133,16 @@ func (s *Server) apiSet(w http.ResponseWriter, r *http.Request) {
 		}
 	case "vaccine", "rule":
 		err = s.rules.SetAction(q.Kind == "vaccine", q.ID, rules.Action(q.Value))
+	case "netvac":
+		if s.net == nil {
+			err = errors.New("通信の層のワクチンは使っていません（packet_vaccines）")
+		} else if err = s.net.Set(q.ID, netvac.Action(q.Value)); err != nil && !strings.Contains(err.Error(), "見つかりません") &&
+			!strings.Contains(err.Error(), "どれか") {
+			// 効き方は変えたが nftables に入れられなかった（権限など）。保存はしておく
+			s.saveState()
+			reply(http.StatusOK, false, errors.New("変えましたが、ルールを入れられませんでした: "+err.Error()))
+			return
+		}
 	default:
 		err = errors.New("変えられない項目です")
 	}
@@ -207,6 +227,16 @@ details{margin-top:.2em}summary{cursor:pointer;color:#1565c0;font-size:.85em}
 <td class="n" data-hits="vaccine:{{.ID}}">{{.Hits}}</td></tr>{{end}}
 </table>
 
+{{with .Net}}<h2>通信の層のワクチン（カーネルの穴）</h2>
+<p><small>HTTP として読む前、カーネルの中で起きる穴は、入口（nftables の prerouting）で落とします。mamori 専用のテーブル <code>inet mamori</code> だけを使い、ほかのファイアウォールには触りません。
+動いているカーネル：<code>{{if .Kernel}}{{.Kernel}}{{else}}不明（Linux 以外）{{end}}</code>{{if not .Usable}}<br><b class="blk">ルールを入れられません：{{.Error}}</b>（Linux で root か CAP_NET_ADMIN が要ります）{{end}}</small></p>
+<table class="cards"><tr><th style="width:6.5em">公表日</th><th>内容</th><th style="width:15em">効き方</th><th style="width:5em">落とした数</th></tr>
+{{range .Vaccines}}<tr data-kind="netvac" data-id="{{.ID}}"><td>{{.Published}}</td>
+<td><b>{{.Name}}</b><br>{{range .CVE}}<code class="cve">{{.}}</code>{{end}}<br><small data-hits="netst:{{.ID}}">{{.Status}}</small>{{if .Note}}<details><summary>くわしく</summary><small>{{.Note}}</small></details>{{end}}</td>
+<td class="seg">{{$a := .Action}}<button data-v="block" class="{{if eq $a "block"}}on{{end}}">落とす</button><button data-v="observe" class="{{if eq $a "observe"}}on{{end}}">数えるだけ</button><button data-v="off" class="{{if eq $a "off"}}on{{end}}">切る</button><span class="changed{{if ne .Action .Config}} show{{end}}" data-config="{{.Config}}">画面で変更</span></td>
+<td class="n" data-hits="net:{{.ID}}">{{.Packets}}</td></tr>{{end}}
+</table>{{end}}
+
 {{if .R}}<h2>自分で足した決まり</h2>
 <table class="cards"><tr><th>名前</th><th style="width:15em">効き方</th><th style="width:4em">当たり</th></tr>
 {{range .R}}<tr data-kind="rule" data-id="{{.ID}}"><td><b>{{.Name}}</b> <code>{{.ID}}</code></td>
@@ -251,14 +281,16 @@ document.addEventListener('click', async (e) => {
     j = await res.json();
   } catch (err) { j = {error: 'mamori に届きませんでした'}; }
   row.querySelectorAll('button').forEach(x => x.disabled = false);
-  if (!j.ok) { toast('変えられませんでした：' + (j.error || (res && res.status)), true); return; }
+  if (!j.ok && !(res && res.status === 200)) { toast('変えられませんでした：' + (j.error || (res && res.status)), true); return; }
+  if (!j.ok) { toast(j.error, true); }
   row.querySelectorAll('.seg button').forEach(x => x.classList.toggle('on', x === b));
   const ch = row.querySelector('.changed');
   if (ch) ch.classList.toggle('show', ch.dataset.config !== b.dataset.v);
-  toast(j.saved ? '変えて保存しました' : '変えました（保存先が無いため、再起動すると戻ります）');
+  if (j.ok) toast(j.saved ? '変えて保存しました' : '変えました（保存先が無いため、再起動すると戻ります）');
+  if (row.dataset.kind === 'netvac') refresh();
 });
 // 30 秒ごとに状況と当たりの数だけ入れ替える（ページ全体は読み込み直さない）
-setInterval(async () => {
+async function refresh() {
   try {
     const html = await (await fetch(location.pathname, {cache: 'no-store'})).text();
     const doc = new DOMParser().parseFromString(html, 'text/html');
@@ -268,6 +300,7 @@ setInterval(async () => {
       if (cur) cur.textContent = n.textContent;
     });
   } catch (e) {}
-}, 30000);
+}
+setInterval(refresh, 30000);
 </script>
 `))
