@@ -204,7 +204,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	entry := Entry{Time: start, IP: ip, Host: host, Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery,
 		UA: r.UserAgent(), Score: d.Total, Static: d.Static, Behavior: d.Behavior, Signals: d.Signals,
-		Action: action, NewBan: d.NewBan, Proto: r.Proto}
+		Action: action, NewBan: d.NewBan, BanScope: d.BanScope, Proto: r.Proto}
 	if action == "block" || action == "banned" {
 		entry.ID = newID()
 		entry.Status = http.StatusForbidden

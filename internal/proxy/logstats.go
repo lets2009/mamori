@@ -28,6 +28,7 @@ type Entry struct {
 	Signals  []detect.Signal `json:"signals,omitempty"`
 	Action   string          `json:"action"`
 	NewBan   bool            `json:"new_ban,omitempty"`
+	BanScope string          `json:"ban_scope,omitempty"` // ip（IP ごと）／client（その相手だけ）
 	Status   int             `json:"status"`
 }
 
