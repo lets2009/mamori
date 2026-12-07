@@ -6,6 +6,7 @@ tls_cert: /etc/letsencrypt/live/example.com/fullchain.pem
 tls_key: /etc/letsencrypt/live/example.com/privkey.pem
 
 admin_listen: "127.0.0.1:9900"       # Tailscale の IP にしてもよい。外には出さない
+admin_password_hash: ""               # echo 'パスワード' | mamori -hash-password で作った bcrypt（空なら 127.0.0.1 からだけ）
 
 mode: observe                        # 最初は observe（見るだけ）。確かめてから enforce
 

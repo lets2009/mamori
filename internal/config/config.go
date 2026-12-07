@@ -22,12 +22,15 @@ type Site struct {
 
 // Config は設定ファイル全体。
 type Config struct {
-	ListenHTTP        string   `yaml:"listen_http"`
-	ListenHTTPS       string   `yaml:"listen_https"`
-	TLSCert           string   `yaml:"tls_cert"`
-	TLSKey            string   `yaml:"tls_key"`
-	RedirectHTTPS     bool     `yaml:"redirect_https"`
-	AdminListen       string   `yaml:"admin_listen"`
+	ListenHTTP    string `yaml:"listen_http"`
+	ListenHTTPS   string `yaml:"listen_https"`
+	TLSCert       string `yaml:"tls_cert"`
+	TLSKey        string `yaml:"tls_key"`
+	RedirectHTTPS bool   `yaml:"redirect_https"`
+	AdminListen   string `yaml:"admin_listen"`
+	// AdminPasswordHash は管理画面のパスワードの bcrypt（mamori -hash-password で作る）。
+	// 空なら管理画面は同じ機械（127.0.0.1）からしか開けない。
+	AdminPasswordHash string   `yaml:"admin_password_hash"`
 	Mode              string   `yaml:"mode"` // observe | enforce
 	Sites             []Site   `yaml:"sites"`
 	RejectUnknownHost bool     `yaml:"reject_unknown_host"`
@@ -140,6 +143,9 @@ func (c *Config) Validate() error {
 		if _, _, err := net.ParseCIDR(s); err != nil {
 			return fmt.Errorf("allow_cidrs の %q が正しくありません", s)
 		}
+	}
+	if c.AdminPasswordHash != "" && !strings.HasPrefix(c.AdminPasswordHash, "$2") {
+		return errors.New("admin_password_hash は bcrypt（$2 で始まる）にしてください。mamori -hash-password で作れます")
 	}
 	if c.BlockScore <= 0 {
 		return errors.New("block_score は 1 以上にしてください")

@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -17,6 +18,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
+
 	"mamori/internal/config"
 	"mamori/internal/detect"
 	"mamori/internal/netvac"
@@ -31,10 +34,24 @@ func main() {
 	check := flag.Bool("check", false, "設定ファイルを検査して終わる")
 	showVer := flag.Bool("version", false, "版を表示")
 	listVac := flag.Bool("vaccines", false, "ワクチンの一覧と効き方を表示して終わる")
+	hashPW := flag.Bool("hash-password", false, "標準入力から読んだパスワードの bcrypt を表示して終わる（admin_password_hash に書く）")
 	netClear := flag.Bool("net-clear", false, "通信の層のワクチン（nftables のテーブル inet mamori）を外して終わる")
 	flag.Parse()
 	if *showVer {
 		fmt.Println("mamori", version)
+		return
+	}
+	if *hashPW {
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		pw := strings.TrimRight(line, "\r\n")
+		if len(pw) < 12 {
+			log.Fatal("パスワードは 12 文字以上にしてください")
+		}
+		h, err := bcrypt.GenerateFromPassword([]byte(pw), 12)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(string(h))
 		return
 	}
 	cfg, err := config.Load(*cfgPath)

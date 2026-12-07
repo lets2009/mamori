@@ -55,11 +55,11 @@ func AdminHandler(s *Server, eng *detect.Engine) http.Handler {
 		tmpl.Execute(w, map[string]any{
 			"S": s.stats.Snapshot(), "E": eng.Stats(), "Mode": s.Mode(), "Token": s.token,
 			"V": s.rules.Vaccines(), "R": s.rules.Rules(), "Sw": s.sw.List(), "Cfg": s.cfg,
-			"Saved": s.statePath != "", "Net": s.netStatus(),
+			"Saved": s.statePath != "", "Net": s.netStatus(), "Login": s.cfg.AdminPasswordHash != "",
 		})
 	})
 	mux.HandleFunc("POST /api/set", s.apiSet)
-	return guardAdmin(mux)
+	return guardAdmin(newAdminAuth(s.cfg.AdminPasswordHash).wrap(mux))
 }
 
 func (s *Server) netStatus() *netvac.Status {
@@ -209,7 +209,7 @@ details{margin-top:.2em}summary{cursor:pointer;color:#1565c0;font-size:.85em}
  .seg button{padding:.5em .8em}
 }
 </style>
-<h1>mamori 管理画面</h1>
+<h1>mamori 管理画面{{if .Login}} <form method="post" action="/logout" style="display:inline;float:right"><button style="font-size:.5em;padding:.4em .8em;border:1px solid #bbb;background:#fff;border-radius:4px;cursor:pointer">ログアウト</button></form>{{end}}</h1>
 <div class="mode" data-kind="mode" data-id="">動作：<span class="seg">
 <button data-v="observe" class="{{if eq .Mode "observe"}}on{{end}}">見るだけ（止めずに記録）</button><button data-v="enforce" class="{{if eq .Mode "enforce"}}on{{end}}">止める</button></span>
 {{if not .Saved}}<br><small>保存先（state_path）が無いため、ここで変えた設定は再起動すると戻ります。</small>{{end}}</div>
