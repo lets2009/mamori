@@ -214,6 +214,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// robots.txt・サイトマップなどは、はっきりした攻撃でなければ止めない（ロボットがサイトの決まりを読めるように）
+	if d.Block && !d.Strong && !rr.Block && detect.IsCrawlControlPath(r.URL.Path) {
+		d.Block, d.NewBan = false, false
+	}
 	action := "allow"
 	enforce := s.enforce.Load()
 	// 確認画面で済ませてよいか：ページの表示（GET）で、はっきりした攻撃でも IP ごとの締め出しでもなく、

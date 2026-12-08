@@ -434,3 +434,29 @@ func TestLearnedPathsSurviveRestart(t *testing.T) {
 		t.Fatal("覚えたことが再起動で消えた")
 	}
 }
+
+func TestSearchCrawlersAndCrawlFiles(t *testing.T) {
+	e, clk := newTestEngine(nil)
+	for i := range 30 { // ChatGPT の検索のロボットが見せていないページを回っても止めない
+		r := newReq("GET", fmt.Sprintf("http://example.com/giin/x/%d/", i), nil)
+		r.Header.Set("User-Agent", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; OAI-SearchBot/1.3; +https://openai.com/searchbot")
+		d, c := e.Evaluate(Input{R: r, IP: "20.0.0.9", Host: "example.com"})
+		e.Observe(c, "example.com", r.URL.Path, 200, true, nil, d.Total)
+		if d.Block {
+			t.Fatalf("%d 回目で止めた: %+v", i, d.Signals)
+		}
+		clk.add(2 * time.Second)
+	}
+	// 名乗っていても /.env を探れば止める
+	r := newReq("GET", "http://example.com/.env", nil)
+	r.Header.Set("User-Agent", "OAI-SearchBot/1.3")
+	if d, _ := e.Evaluate(Input{R: r, IP: "20.0.0.10", Host: "example.com"}); !d.Block {
+		t.Fatal("検索のロボットを名乗っても /.env は止める")
+	}
+	for p, want := range map[string]bool{"/robots.txt": true, "/sitemap_index.xml": true, "/wp-sitemap-posts-post-1.xml": true,
+		"/.well-known/security.txt": true, "/sitemap/": false, "/robots.txt.bak": false} {
+		if IsCrawlControlPath(p) != want {
+			t.Errorf("%s: %v のはず", p, want)
+		}
+	}
+}

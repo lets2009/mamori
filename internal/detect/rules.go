@@ -232,6 +232,25 @@ var entryPaths = map[string]bool{
 	"/site.webmanifest": true, "/sw.js": true, "/service-worker.js": true, "/humans.txt": true,
 }
 
+// IsCrawlControlPath は検索・クロールの決まりを伝えるファイル（robots.txt・サイトマップ・ads.txt・/.well-known/）。
+// ロボットが読めないと困るので、はっきりした攻撃でない限り止めない。
+func IsCrawlControlPath(p string) bool {
+	lp := strings.ToLower(p)
+	return lp == "/robots.txt" || lp == "/ads.txt" || lp == "/app-ads.txt" || strings.HasPrefix(lp, "/.well-known/") ||
+		(strings.HasPrefix(lp, "/sitemap") || strings.HasPrefix(lp, "/wp-sitemap")) && strings.HasSuffix(lp, ".xml")
+}
+
+// 検索（AI の検索を含む）のためのロボット。名乗るだけで本物か確かめられないので、
+// 見た目・回遊の点数は数えないが、攻撃（探り・ワクチンなど）は今までどおり数える。
+// 学習用（GPTBot・CCBot など）と SEO の調査（Ahrefs・Semrush など）は入れない＝ふつうに数える。
+var searchCrawlers = []string{
+	"oai-searchbot", "chatgpt-user", "perplexitybot", "perplexity-user", "claude-searchbot", "claude-user",
+	"duckduckbot", "duckassistbot", "mistralai-user", "yahoo! slurp", "baiduspider", "yeti/", "naverbot",
+}
+
+// IsSearchCrawler は検索のためのロボットを名乗っているか。
+func IsSearchCrawler(ua string) bool { return matchLower(ua, searchCrawlers) != "" }
+
 func isEntryPath(p string) bool {
 	return entryPaths[p] || strings.HasPrefix(p, "/.well-known/") || strings.HasPrefix(p, "/sitemap")
 }

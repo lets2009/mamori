@@ -236,7 +236,7 @@ func (e *Engine) Evaluate(in Input) (Decision, *Client) {
 	sig = append(sig, e.behaviorSignals(c, in, path, now)...)
 	c.mu.Unlock()
 	sig = e.filterBySwitch(sig)
-	if in.Verified {
+	if in.Verified || IsSearchCrawler(uaStr) {
 		kept := sig[:0]
 		for _, x := range sig {
 			if strongSignals[x.Name] || signalGroup[x.Name] == "login" {
