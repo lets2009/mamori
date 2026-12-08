@@ -37,10 +37,12 @@ const (
 	Observe Action = "observe"
 	Score   Action = "score"
 	Off     Action = "off"
+	// Challenge は確認画面を出す（通行証を持っていれば通す）
+	Challenge Action = "challenge"
 )
 
 func (a Action) valid() bool {
-	return a == Allow || a == Block || a == Observe || a == Score || a == Off
+	return a == Allow || a == Block || a == Observe || a == Score || a == Off || a == Challenge
 }
 
 // Cond は当たる条件。書いた項目はすべて満たす必要がある（AND）。
@@ -299,7 +301,7 @@ func (r *Rule) prepare() error {
 		r.Action = Block
 	}
 	if !r.Action.valid() {
-		return fmt.Errorf("%s: action %q は allow / block / observe / score / off のどれかです", r.label(), r.Action)
+		return fmt.Errorf("%s: action %q は allow / block / challenge / observe / score / off のどれかです", r.label(), r.Action)
 	}
 	if r.Action == Score && r.Score == 0 {
 		return fmt.Errorf("%s: action: score には score: の点数が必要です", r.label())
@@ -366,9 +368,10 @@ func (h Hit) SignalName() string {
 }
 
 type Result struct {
-	Allow bool
-	Block bool
-	Hits  []Hit
+	Allow     bool
+	Block     bool
+	Challenge bool // 確認画面を出す（通行証が無ければ）
+	Hits      []Hit
 }
 
 // Set は読み込んだ決まりとワクチンのすべて。
@@ -495,7 +498,7 @@ func hitOf(r *Rule, a Action) Hit {
 	if a == Block && sc == 0 {
 		sc = 20
 	}
-	if a == Observe {
+	if a == Observe || a == Challenge {
 		sc = 0
 	}
 	return Hit{ID: r.ID, Name: r.Name, Action: a, Score: sc, Vaccine: r.vaccine}
@@ -517,6 +520,9 @@ func (s *Set) Check(q *Req) Result {
 			return res
 		case Block:
 			res.Block = true
+			return res
+		case Challenge:
+			res.Challenge = true
 			return res
 		}
 	}

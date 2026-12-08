@@ -51,6 +51,7 @@ type Decision struct {
 	Banned      bool     `json:"banned"`
 	NewBan      bool     `json:"new_ban,omitempty"`
 	BanScope    string   `json:"ban_scope,omitempty"` // ip（IP ごと）／client（その相手だけ）
+	Strong      bool     `json:"strong,omitempty"`    // はっきりした攻撃（ワクチン・探り・攻撃の書き方）を含む＝確認画面では済ませない
 	Allowlisted bool     `json:"allowlisted,omitempty"`
 	VerifiedBot bool     `json:"verified_bot,omitempty"`
 }
@@ -66,6 +67,8 @@ type Input struct {
 	Extra []Signal
 	// ForceBlock は決まり・ワクチンで「止める」に当たったとき
 	ForceBlock bool
+	// Verified は確認画面を通った人（通行証あり）。見た目・回遊の点数は数えない（攻撃・ログインは数える）
+	Verified bool
 }
 
 type Engine struct {
@@ -190,16 +193,25 @@ func (e *Engine) Evaluate(in Input) (Decision, *Client) {
 		return Decision{Allowlisted: true}, nil
 	}
 	if _, banned := e.store.BannedUntil(in.IP, now); banned {
-		return Decision{Banned: true, Block: true}, nil
+		return Decision{Banned: true, Block: true, BanScope: "ip", Strong: true}, nil
 	}
 
 	uaStr := r.UserAgent()
 	c := e.store.Get(in.IP, uaStr, now)
 	c.mu.Lock()
 	clientBanned := c.bannedUntil.After(now)
+	if clientBanned && in.Verified { // 確認画面を通ったら、その相手だけの締め出しは解く
+		c.bannedUntil = time.Time{}
+		clientBanned = false
+	}
+	if in.Verified && !c.verified { // 通った時に、それまでの回遊などでたまった点数を消す（人だと分かったので）
+		c.verified = true
+		c.behavior = 0
+		c.blocks = c.blocks[:0]
+	}
 	c.mu.Unlock()
 	if clientBanned {
-		return Decision{Banned: true, Block: true}, nil
+		return Decision{Banned: true, Block: true, BanScope: "client"}, nil
 	}
 	path := r.URL.Path
 	if path == "" {
@@ -224,6 +236,15 @@ func (e *Engine) Evaluate(in Input) (Decision, *Client) {
 	sig = append(sig, e.behaviorSignals(c, in, path, now)...)
 	c.mu.Unlock()
 	sig = e.filterBySwitch(sig)
+	if in.Verified {
+		kept := sig[:0]
+		for _, x := range sig {
+			if strongSignals[x.Name] || signalGroup[x.Name] == "login" {
+				kept = append(kept, x)
+			}
+		}
+		sig = kept
+	}
 	for _, x := range in.Extra {
 		x.Kind = Behavior
 		sig = append(sig, x)
@@ -314,6 +335,7 @@ func (e *Engine) finish(c *Client, d Decision, now time.Time, static, reqBehavio
 	d.Block = force || d.Total >= e.opt.BlockScore
 	if force || hasStrong(d.Signals) {
 		c.lastStrong = now
+		d.Strong = true
 	}
 	if d.Block && e.opt.BanAfterBlocks > 0 {
 		kept := c.blocks[:0]
@@ -360,7 +382,7 @@ func (e *Engine) behaviorSignals(c *Client, in Input, path string, now time.Time
 	// /.env などはっきりした探り・攻撃の書き方はそのまま数える。
 	softOK := nav && !isAssetPath(path)
 	if IsHardProbe(path) {
-		add("probe_path", 10)
+		add("probe_path", 12) // 正当な用途の無い場所（/.env など）は 1 回で止める
 	} else if softOK && hasSegmentPrefixFold(path, softProbes) && !known && !slices.Contains(e.opt.LoginPaths, path) &&
 		!(e.known.IsWordPress(in.Host) && isWordPressPath(path)) {
 		add("admin_probe", 6)

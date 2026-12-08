@@ -38,6 +38,7 @@ type Server struct {
 	stats   *Stats
 	sw      *detect.Switches
 	net     *netvac.Manager // nil なら通信の層のワクチンは使わない
+	chal    *challenger     // nil なら確認画面は使わない
 	enforce atomic.Bool
 
 	stateMu   sync.Mutex
@@ -93,6 +94,16 @@ func New(cfg *config.Config, eng *detect.Engine, set *rules.Set, sw *detect.Swit
 }
 
 func (s *Server) Stats() *Stats { return s.stats }
+
+// EnableChallenge は確認画面を使えるようにする（keyPath は通行証の署名の鍵の保存先。空なら再起動で作り直す）。
+func (s *Server) EnableChallenge(keyPath string, bits int) error {
+	c, err := newChallenger(keyPath, bits)
+	if err != nil {
+		return err
+	}
+	s.chal = c
+	return nil
+}
 
 // SetNet は通信の層のワクチンをつなぐ。
 func (s *Server) SetNet(m *netvac.Manager) { s.net = m }
@@ -155,6 +166,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// 確認画面の答え（/.mamori/verify）
+	if s.chal != nil && r.URL.Path == verifyPath && r.Method == http.MethodPost {
+		ok := s.chal.Verify(w, r, ip, secure)
+		act := "verify_ok"
+		if !ok {
+			act = "verify_ng"
+			s.chal.Page(w, r, ip) // 違っていたら（期限切れなど）もう一度
+		}
+		s.stats.Add(act, false, false)
+		s.log.Write(Entry{Time: start, IP: ip, Host: host, Method: r.Method, Path: r.URL.Path, UA: r.UserAgent(), Action: act})
+		return
+	}
+	passed := s.chal != nil && s.chal.Passed(r, ip)
+
 	var tinfo *detect.TLSInfo
 	if r.TLS != nil {
 		tinfo = s.tlsReg.Get(r.RemoteAddr)
@@ -181,7 +206,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if rr.Allow {
 		d = detect.Decision{Allowlisted: true, Signals: extra}
 	} else {
-		d, client = s.engine.Evaluate(detect.Input{R: r, IP: ip, Host: host, TLS: tinfo, Secure: secure, Extra: extra, ForceBlock: rr.Block})
+		d, client = s.engine.Evaluate(detect.Input{R: r, IP: ip, Host: host, TLS: tinfo, Secure: secure, Extra: extra,
+			ForceBlock: rr.Block, Verified: passed})
 		if rr.Block && !d.Block { // 許可した IP からでも、ワクチン・決まりの「止める」は効かせる
 			d.Block = true
 			d.Signals = append(d.Signals, extra...)
@@ -190,7 +216,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	action := "allow"
 	enforce := s.enforce.Load()
+	// 確認画面で済ませてよいか：ページの表示（GET）で、はっきりした攻撃でも IP ごとの締め出しでもなく、
+	// 決まり・ワクチンの「止める」でもないとき
+	canChal := s.chal != nil && s.sw.Challenge.Load() && (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+		detect.IsNavigation(r) && !d.Strong && !rr.Block
 	switch {
+	case canChal && !passed && (d.Block || rr.Challenge) && enforce:
+		action = "challenge"
+	case canChal && !passed && (d.Block || rr.Challenge):
+		action = "would_challenge"
 	case d.Block && enforce && d.Banned:
 		action = "banned"
 	case d.Block && enforce:
@@ -205,6 +239,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	entry := Entry{Time: start, IP: ip, Host: host, Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery,
 		UA: r.UserAgent(), Score: d.Total, Static: d.Static, Behavior: d.Behavior, Signals: d.Signals,
 		Action: action, NewBan: d.NewBan, BanScope: d.BanScope, Proto: r.Proto}
+	if action == "challenge" {
+		entry.Status = http.StatusForbidden
+		s.stats.Add(action, false, d.NewBan)
+		s.stats.AddSignals(d.Signals)
+		s.stats.Recent(entry)
+		s.log.Write(entry)
+		s.chal.Page(w, r, ip)
+		return
+	}
 	if action == "block" || action == "banned" {
 		entry.ID = newID()
 		entry.Status = http.StatusForbidden

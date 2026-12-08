@@ -44,6 +44,7 @@ type Client struct {
 	loginPosts  []time.Time
 	bannedUntil time.Time // この相手（IP＋User-Agent）だけの締め出し
 	lastStrong  time.Time // 最後にはっきりした攻撃をしてきた時刻
+	verified    bool      // 確認画面を通った（通った時に、それまでの回遊の点数を消した）
 }
 
 func (c *Client) addLinked(k string) {

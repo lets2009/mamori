@@ -136,6 +136,16 @@ func main() {
 		log.Fatal(err)
 	}
 	srv.SetNet(nm)
+	sw.Challenge.Store(cfg.Challenge)
+	if cfg.Challenge {
+		keyPath := ""
+		if statePath != "" {
+			keyPath = filepath.Join(filepath.Dir(statePath), "challenge.key")
+		}
+		if err := srv.EnableChallenge(keyPath, cfg.ChallengeBits); err != nil {
+			log.Fatalf("確認画面の鍵: %v", err)
+		}
+	}
 	if err := srv.LoadState(statePath); err != nil {
 		log.Fatalf("管理画面の設定: %v", err)
 	}

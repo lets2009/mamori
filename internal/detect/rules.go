@@ -236,6 +236,9 @@ func isEntryPath(p string) bool {
 	return entryPaths[p] || strings.HasPrefix(p, "/.well-known/") || strings.HasPrefix(p, "/sitemap")
 }
 
+// IsNavigation はページの移動（人がリンクを踏んだ・URL を打った）らしいリクエストか。
+func IsNavigation(r *http.Request) bool { return isNavigation(r) }
+
 // isNavigation はページの移動（人がリンクを踏んだ・URL を打った）らしいリクエストか。
 // ブラウザ以外は Sec-Fetch-Dest を送らないので移動扱いにする。
 func isNavigation(r *http.Request) bool {

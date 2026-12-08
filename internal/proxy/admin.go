@@ -165,10 +165,13 @@ func (s *Server) apiSet(w http.ResponseWriter, r *http.Request) {
 var actionNames = map[string]string{
 	"allow": "通した", "block": "止めた", "banned": "締め出し中", "would_block": "止めるはず（見るだけ）",
 	"reject_host": "Host 違い", "unknown_host": "Host 違い",
+	"challenge": "確認画面を出した", "would_challenge": "確認画面を出すはず（見るだけ）",
+	"verify_ok": "確認画面を通った", "verify_ng": "確認画面の答えが違った",
 }
 
 var effNames = map[rules.Action]string{
 	rules.Block: "止める", rules.Observe: "見るだけ", rules.Off: "切る", rules.Allow: "通す", rules.Score: "点数を足す",
+	rules.Challenge: "確認する",
 }
 
 var adminTmpl = template.Must(template.New("a").Funcs(template.FuncMap{
@@ -193,6 +196,7 @@ td,th{border:1px solid #ddd;padding:.35em .5em;font-size:.9em;text-align:left;ve
 .seg button.on[data-v=observe]{background:#ef8f00;border-color:#ef8f00}
 .seg button.on[data-v=off]{background:#757575;border-color:#757575}
 .seg button.on[data-v=on],.seg button.on[data-v=allow],.seg button.on[data-v=score]{background:#2e7d32;border-color:#2e7d32}
+.seg button.on[data-v=challenge]{background:#6a1b9a;border-color:#6a1b9a}
 .changed{display:none;font-size:.75em;color:#1565c0;margin-left:.4em}.changed.show{display:inline}
 .mode{font-size:1.05em;padding:.6em .8em;background:#fafafa;border:1px solid #eee;border-radius:6px}
 #toast{position:fixed;right:1em;bottom:1em;background:#333;color:#fff;padding:.6em 1em;border-radius:6px;opacity:0;transition:opacity .3s;max-width:24em}

@@ -96,7 +96,7 @@ func (s *Stats) Add(action string, blocked, newBan bool) {
 	if blocked {
 		s.Blocked++
 	}
-	if action == "would_block" {
+	if action == "would_block" || action == "would_challenge" {
 		s.WouldBlk++
 	}
 	if newBan {

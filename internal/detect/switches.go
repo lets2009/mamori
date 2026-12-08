@@ -10,6 +10,7 @@ type Switches struct {
 	Login           atomic.Bool // ログインの総当たり対策
 	SecurityHeaders atomic.Bool // 応答にセキュリティ用ヘッダーを付ける
 	RejectHost      atomic.Bool // 知らない Host を断る
+	Challenge       atomic.Bool // 止める代わりに確認画面を出す
 }
 
 // SwitchInfo は管理画面に出す 1 行。
@@ -27,6 +28,7 @@ var switchDefs = []struct{ key, name, desc string }{
 	{"login", "ログインの総当たり対策", "ログイン画面を見ずにいきなり送る相手・送りすぎる相手を止める"},
 	{"security_headers", "セキュリティ用ヘッダー", "応答に X-Content-Type-Options・Referrer-Policy・HSTS を付ける"},
 	{"reject_host", "知らない Host を断る", "設定に無い Host 名へのアクセスを 421 で断る（Host ヘッダーの偽装対策）"},
+	{"challenge", "確認画面", "点数が高いだけのページの表示は、止める代わりに「人か確かめる」画面を出す（JavaScript で 1 秒ほど。通ると 12 時間有効）。はっきりした攻撃は今までどおり止める"},
 }
 
 func (s *Switches) ptr(key string) *atomic.Bool {
@@ -43,6 +45,8 @@ func (s *Switches) ptr(key string) *atomic.Bool {
 		return &s.SecurityHeaders
 	case "reject_host":
 		return &s.RejectHost
+	case "challenge":
+		return &s.Challenge
 	}
 	return nil
 }
