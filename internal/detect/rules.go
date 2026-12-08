@@ -211,6 +211,9 @@ var assetExt = map[string]bool{
 	".eot": true, ".mp4": true, ".webm": true, ".mp3": true, ".json": false,
 }
 
+// IsAssetPath はページの部品（画像・CSS・JS・フォントなど）のパスか。
+func IsAssetPath(p string) bool { return isAssetPath(p) }
+
 // isAssetPath はページの部品（画像・CSS・JS・フォントなど）のパスか。
 func isAssetPath(p string) bool {
 	i := strings.LastIndexByte(p, '.')

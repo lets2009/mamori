@@ -205,3 +205,25 @@ func TestNoChallengeForPost(t *testing.T) {
 		t.Fatalf("POST は止める: %d", last)
 	}
 }
+
+// 12/09 本番：Edge の人のブラウザが裏で取ったサイトのアイコン（Accept などが無い）に確認画面を出していた。
+func TestAssetsAreNeverChallenged(t *testing.T) {
+	fs, _ := challengeFront(t)
+	for i := 0; i < 8; i++ {
+		req, _ := http.NewRequest("GET", fs.URL+"/wp-content/uploads/2026/11/locoban-site-icon-300x300.png", nil)
+		req.Host = "example.com"
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0")
+		resp, err := browserClient().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode == 403 {
+			t.Fatalf("%d 回目：画像に確認画面・止めるを出した", i+1)
+		}
+	}
+	// 画像のふりをした探り（/.env.png ではなく、はっきりした攻撃）は止める
+	if code, _ := browse(t, browserClient(), fs, "/wp-config.php.bak"); code != 403 {
+		t.Fatalf("バックアップの探りは止める: %d", code)
+	}
+}

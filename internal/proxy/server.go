@@ -214,8 +214,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// robots.txt・サイトマップなどは、はっきりした攻撃でなければ止めない（ロボットがサイトの決まりを読めるように）
-	if d.Block && !d.Strong && !rr.Block && detect.IsCrawlControlPath(r.URL.Path) {
+	// robots.txt・サイトマップなどは、はっきりした攻撃でなければ止めない（ロボットがサイトの決まりを読めるように）。
+	// 画像・CSS・JS・フォントも同じ：確認画面は画像では動かず、ブラウザが裏で取る画像（サイトのアイコンなど）は
+	// ヘッダーが少なく点数が付きやすい（12/09 本番で Edge の人のアイコンを止めていた）。部品を取るだけでは害は無い。
+	if d.Block && !d.Strong && !rr.Block && !d.Banned && (detect.IsCrawlControlPath(r.URL.Path) || detect.IsAssetPath(r.URL.Path)) {
 		d.Block, d.NewBan = false, false
 	}
 	action := "allow"
