@@ -460,3 +460,113 @@ func TestSearchCrawlersAndCrawlFiles(t *testing.T) {
 		}
 	}
 }
+
+// Google Cloud の利用者の VM は、逆引きが *.googleusercontent.com になり正引きも自分に戻る。
+// それで Googlebot を名乗っても、本物とは認めない。
+func TestGoogleCloudVMIsNotGooglebot(t *testing.T) {
+	e, _ := newTestEngine(fakeResolver{ptr: map[string][]string{"34.84.10.20": {"20.10.84.34.bc.googleusercontent.com."}}})
+	r := newReq("GET", "http://example.com/.env", nil)
+	r.Header.Set("User-Agent", "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)")
+	if d, _ := e.Evaluate(Input{R: r, IP: "34.84.10.20", Host: "example.com"}); d.VerifiedBot || !d.Block {
+		t.Fatalf("Google Cloud の VM は Googlebot ではない: %+v", d)
+	}
+}
+
+// ほかのサイトに <img src="…/.env"> を置かれても、見た人（その IP・その相手）を締め出さない。
+func TestCrossSiteProbeDoesNotBanTheVisitor(t *testing.T) {
+	e, clk := newTestEngine(nil)
+	const ip = "203.0.113.70"
+	for i := range 6 {
+		clk.add(time.Second)
+		r := chromeReq("/.env", "image")
+		r.Header.Set("Sec-Fetch-Mode", "no-cors")
+		r.Header.Set("Sec-Fetch-Site", "cross-site")
+		r.Header.Set("Referer", "https://evil.example/")
+		d, _ := eval(e, r, ip, realChromeTLS)
+		if !d.Block || !d.Strong || d.NewBan || d.Banned {
+			t.Fatalf("%d 回目：そのリクエストは止めるが、締め出しはしない: %+v", i+1, d)
+		}
+	}
+	clk.add(time.Second)
+	if d, _ := eval(e, chromeReq("/", "document"), ip, realChromeTLS); d.Block || d.Banned || d.Behavior != 0 {
+		t.Fatalf("見た人のふつうの閲覧は止めない・点数も残さない: %+v", d)
+	}
+	// 同じ IP の別の人も巻き込まれない
+	r := iphoneReq("/", "document", "")
+	r.Header.Set("Sec-Fetch-Mode", "navigate")
+	if d, _ := eval(e, r, ip, nil); d.Banned {
+		t.Fatalf("同じ IP の別の人: %+v", d)
+	}
+}
+
+// 同じサイトの中から（または直接）の探りは、これまでどおり 3 回で IP ごと締め出す。
+func TestDirectProbeStillBansIP(t *testing.T) {
+	e, clk := newTestEngine(nil)
+	var d Decision
+	for range 3 {
+		clk.add(time.Second)
+		d, _ = eval(e, chromeReq("/.env", "document"), "203.0.113.71", realChromeTLS)
+	}
+	if !d.NewBan || d.BanScope != "ip" {
+		t.Fatalf("3 回目で IP ごと締め出す: %+v", d)
+	}
+}
+
+// User-Agent を毎回変えても、はっきりした攻撃は IP で数えて締め出す。
+func TestProbeWithRotatingUserAgentIsBannedByIP(t *testing.T) {
+	e, clk := newTestEngine(nil)
+	const ip = "198.51.100.80"
+	var d Decision
+	for i := range 3 {
+		clk.add(time.Second)
+		r := newReq("GET", "http://example.com/.env", nil)
+		r.Header.Set("User-Agent", fmt.Sprintf("scanner/%d", i))
+		d, _ = e.Evaluate(Input{R: r, IP: ip, Host: "example.com"})
+		if !d.Block {
+			t.Fatalf("%d 回目は止める: %+v", i+1, d)
+		}
+	}
+	if !d.NewBan || d.BanScope != "ip" {
+		t.Fatalf("User-Agent を変えても 3 回目で IP ごと締め出す: %+v", d)
+	}
+	r := chromeReq("/", "document")
+	if d, _ := eval(e, r, ip, realChromeTLS); !d.Banned {
+		t.Fatalf("締め出し中: %+v", d)
+	}
+}
+
+// User-Agent を毎回変えてのログインの総当たりは、IP の合計（相手ごとの 3 倍）で止める。
+func TestLoginRateByIPAcrossUserAgents(t *testing.T) {
+	e, clk := loginEngine()
+	e.opt.LoginMaxPer10MinIP = 30
+	e.opt.LoginSurgePerMin = 0
+	const ip = "203.0.113.90"
+	for i := range 31 {
+		clk.add(5 * time.Second)
+		r := loginPost(true)
+		r.Header.Set("User-Agent", fmt.Sprintf("%s Edition/%d", chromeUA, i))
+		d, _ := eval(e, r, ip, realChromeTLS)
+		rate := false
+		for _, s := range d.Signals {
+			rate = rate || s.Name == "login_rate"
+		}
+		if rate != (i == 30) {
+			t.Fatalf("%d 回目: login_rate=%v %+v", i+1, rate, d.Signals)
+		}
+	}
+	// 別の IP は巻き込まれない
+	if d, _ := eval(e, loginPost(true), "203.0.113.91", realChromeTLS); d.Block {
+		t.Fatalf("別の IP: %+v", d)
+	}
+}
+
+func TestSweepForgetsIdleIPRecords(t *testing.T) {
+	s := NewStore(10)
+	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	s.AddLogin("192.0.2.1", now)
+	s.AddStrongBlock("192.0.2.2", now)
+	s.Sweep(now.Add(clientIdle + time.Minute))
+	if len(s.ips) != 0 {
+		t.Fatalf("来なくなった IP の記録は捨てる: %d", len(s.ips))
+	}
+}

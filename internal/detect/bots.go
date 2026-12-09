@@ -15,7 +15,8 @@ var goodBots = []struct {
 	ua       string
 	suffixes []string
 }{
-	{"googlebot", []string{".googlebot.com", ".google.com", ".googleusercontent.com"}},
+	// .googleusercontent.com は Google Cloud の利用者の VM にも付く名前なので、Googlebot の証明には使わない
+	{"googlebot", []string{".googlebot.com", ".google.com"}},
 	{"google-inspectiontool", []string{".googlebot.com", ".google.com"}},
 	{"adsbot-google", []string{".googlebot.com", ".google.com"}},
 	{"bingbot", []string{".search.msn.com"}},

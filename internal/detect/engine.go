@@ -35,7 +35,10 @@ type Options struct {
 	// ログインの総当たり対策
 	LoginPaths       []string
 	LoginMaxPer10Min int
-	LoginSurgePerMin int
+	// LoginMaxPer10MinIP は 1 つの IP から（User-Agent を変えても）10 分に送れるログインの数。
+	// 0 なら LoginMaxPer10Min の 3 倍（1 つの IP を何人かで使う回線の人を止めないよう、相手ごとより緩い）。
+	LoginMaxPer10MinIP int
+	LoginSurgePerMin   int
 	// Switches は管理画面から入れたり切ったりする守り（nil ならすべて入）
 	Switches *Switches
 	// LearnPath は覚えた「普通にあるパス」を保存するファイル（空なら保存しない）
@@ -105,6 +108,9 @@ func (l *loginCounter) add(now time.Time) int {
 func New(opt Options) *Engine {
 	if opt.MaxClients == 0 {
 		opt.MaxClients = 200000
+	}
+	if opt.LoginMaxPer10MinIP == 0 {
+		opt.LoginMaxPer10MinIP = opt.LoginMaxPer10Min * 3
 	}
 	if opt.Switches == nil {
 		opt.Switches = NewSwitches()
@@ -226,7 +232,7 @@ func (e *Engine) Evaluate(in Input) (Decision, *Client) {
 			return Decision{VerifiedBot: true}, c
 		}
 		d := Decision{Signals: append([]Signal{{"fake_good_bot", 20, Static}}, in.Extra...)}
-		return e.finish(c, d, now, 20, sumScore(in.Extra), in.IP, in.ForceBlock), c
+		return e.finish(c, d, now, 20, sumScore(in.Extra), in.IP, in.ForceBlock, isCrossSite(r)), c
 	}
 
 	ua := ParseUA(uaStr)
@@ -258,7 +264,14 @@ func (e *Engine) Evaluate(in Input) (Decision, *Client) {
 			bh += s.Score
 		}
 	}
-	return e.finish(c, Decision{Signals: sig}, now, st, bh, in.IP, in.ForceBlock), c
+	return e.finish(c, Decision{Signals: sig}, now, st, bh, in.IP, in.ForceBlock, isCrossSite(r)), c
+}
+
+// isCrossSite は、ブラウザが「ほかのサイトのページから送らされた」と言っているリクエストか。
+// ほかのサイトに <img src="https://守っているサイト/.env"> を置くだけで、見た人のブラウザがその人の IP から
+// 取りに来る。これを締め出しに数えると、他人を締め出させることができてしまう。
+func isCrossSite(r *http.Request) bool {
+	return r.Header.Get("Sec-Fetch-Site") == "cross-site"
 }
 
 // signalGroup は理由がどの守り（Switches）に属するか。
@@ -319,23 +332,44 @@ func sumScore(s []Signal) int {
 	return n
 }
 
-func (e *Engine) finish(c *Client, d Decision, now time.Time, static, reqBehavior int, ip string, force bool) Decision {
+func (e *Engine) finish(c *Client, d Decision, now time.Time, static, reqBehavior int, ip string, force, crossSite bool) Decision {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.behaviorAt.IsZero() {
 		c.behavior *= math.Pow(0.5, now.Sub(c.behaviorAt).Seconds()/behaviorHalf.Seconds())
 	}
-	c.behavior += float64(reqBehavior)
 	c.behaviorAt = now
 	c.lastSeen = now
+	strong := force || hasStrong(d.Signals)
 
 	d.Static = static
+	if crossSite && strong {
+		// ほかのサイトから送らされた、はっきりした攻撃：そのリクエストは必ず止めるが、相手にも IP にも
+		// 記録を残さない（点数を積まない・締め出しに数えない）。見た人が巻き込まれないようにするため。
+		// 攻撃する側がこのヘッダーを自分で付けても、得をするのは「締め出されない」ことだけで、1 つも通らない。
+		d.Behavior = int(math.Round(c.behavior)) + reqBehavior
+		d.Total = d.Static + d.Behavior
+		d.Block, d.Strong = true, true
+		return d
+	}
+	c.behavior += float64(reqBehavior)
 	d.Behavior = int(math.Round(c.behavior))
 	d.Total = d.Static + d.Behavior
 	d.Block = force || d.Total >= e.opt.BlockScore
-	if force || hasStrong(d.Signals) {
+	ipStrong := 0
+	if strong {
 		c.lastStrong = now
 		d.Strong = true
+		if d.Block && e.opt.BanAfterBlocks > 0 {
+			ipStrong = e.store.AddStrongBlock(ip, now) // User-Agent を変えながらの攻撃も、IP で数える
+		}
+	}
+	if ipStrong >= e.opt.BanAfterBlocks && e.opt.BanAfterBlocks > 0 {
+		e.store.Ban(ip, now.Add(e.opt.BanDuration))
+		e.store.ResetStrongBlocks(ip)
+		c.blocks = c.blocks[:0]
+		d.BanScope, d.NewBan = "ip", true
+		return d
 	}
 	if d.Block && e.opt.BanAfterBlocks > 0 {
 		kept := c.blocks[:0]
@@ -350,6 +384,7 @@ func (e *Engine) finish(c *Client, d Decision, now time.Time, static, reqBehavio
 			// ときだけ。スマホの回線などは 1 つの IP を大勢で使うので、ほかの人まで巻き込まないようにする。
 			if !c.lastStrong.IsZero() && now.Sub(c.lastStrong) < blockMemory {
 				e.store.Ban(ip, now.Add(e.opt.BanDuration))
+				e.store.ResetStrongBlocks(ip)
 				d.BanScope = "ip"
 			} else {
 				c.bannedUntil = now.Add(e.opt.BanDuration)
@@ -435,7 +470,10 @@ func (e *Engine) behaviorSignals(c *Client, in Input, path string, now time.Time
 			}
 		}
 		c.loginPosts = append(kept, now)
-		if e.opt.LoginMaxPer10Min > 0 && len(c.loginPosts) > e.opt.LoginMaxPer10Min {
+		// User-Agent を変えると別の相手になるので、IP でも数える（上限は相手ごとより緩い）
+		ipLogins := e.store.AddLogin(in.IP, now)
+		if (e.opt.LoginMaxPer10Min > 0 && len(c.loginPosts) > e.opt.LoginMaxPer10Min) ||
+			(e.opt.LoginMaxPer10MinIP > 0 && ipLogins > e.opt.LoginMaxPer10MinIP) {
 			add("login_rate", 12)
 		}
 	}

@@ -67,7 +67,9 @@ type Config struct {
 	// ログインの総当たり対策（マスク）
 	LoginPaths       []string `yaml:"login_paths"`
 	LoginMaxPer10Min int      `yaml:"login_max_per_10min"`
-	LoginSurgePerMin int      `yaml:"login_surge_per_min"`
+	// 1 つの IP から（User-Agent を変えても）10 分に送れるログインの数。0 なら login_max_per_10min の 3 倍
+	LoginMaxPer10MinIP int `yaml:"login_max_per_10min_ip"`
+	LoginSurgePerMin   int `yaml:"login_surge_per_min"`
 }
 
 // Default は既定値を入れた設定。

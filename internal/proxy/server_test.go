@@ -269,3 +269,10 @@ func TestMamoriKeyAllowsAndIsStripped(t *testing.T) {
 		t.Fatalf("違う合言葉も後ろへ渡さない: %s", body)
 	}
 }
+
+func TestBackendTransportKeepsConnectionsAndHasTimeouts(t *testing.T) {
+	tr := backendTransport()
+	if tr.MaxIdleConnsPerHost < 100 || tr.ResponseHeaderTimeout == 0 || tr.Proxy != nil {
+		t.Fatalf("後ろへの接続の設定: %+v", tr)
+	}
+}

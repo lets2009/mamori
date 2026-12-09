@@ -80,6 +80,7 @@ func New(cfg *config.Config, eng *detect.Engine, set *rules.Set, sw *detect.Swit
 		}
 		rp := &httputil.ReverseProxy{
 			Rewrite:        func(pr *httputil.ProxyRequest) { s.rewrite(pr, target) },
+			Transport:      backendTransport(),
 			ModifyResponse: s.modifyResponse,
 			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 				log.Printf("転送先エラー %s %s: %v", r.Host, r.URL.Path, err)
@@ -91,6 +92,23 @@ func New(cfg *config.Config, eng *detect.Engine, set *rules.Set, sw *detect.Swit
 		}
 	}
 	return s, nil
+}
+
+// backendTransport は後ろのサーバーへの接続の設定。既定（http.DefaultTransport）は待たせておける接続が
+// 1 つの宛先に 2 本だけなので、同時に来ると毎回つなぎ直しになる。応答が始まるまでの待ち時間にも上限を付ける
+// （後ろが固まったとき、接続をためこまないように。応答の本文が長く続くのは止めない）。
+func backendTransport() *http.Transport {
+	return &http.Transport{
+		Proxy:                 nil, // 後ろのサーバーへは、環境変数のプロキシを通さず直接つなぐ
+		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          512,
+		MaxIdleConnsPerHost:   128,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 120 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
 }
 
 func (s *Server) Stats() *Stats { return s.stats }

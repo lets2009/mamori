@@ -117,7 +117,7 @@ func main() {
 		BlockScore: cfg.BlockScore, BanAfterBlocks: cfg.BanAfterBlocks,
 		BanDuration: time.Duration(cfg.BanMinutes) * time.Minute, MinChromeMajor: cfg.MinChromeMajor,
 		MinFirefoxMajor: cfg.MinFirefoxMajor, VerifyGoodBots: cfg.VerifyGoodBots, AllowCIDRs: allow,
-		LoginPaths: cfg.LoginPaths, LoginMaxPer10Min: cfg.LoginMaxPer10Min, LoginSurgePerMin: cfg.LoginSurgePerMin,
+		LoginPaths: cfg.LoginPaths, LoginMaxPer10Min: cfg.LoginMaxPer10Min, LoginMaxPer10MinIP: cfg.LoginMaxPer10MinIP, LoginSurgePerMin: cfg.LoginSurgePerMin,
 		Switches: sw, LearnPath: learnPath,
 	})
 	if n, err := eng.LoadLearned(); err != nil {

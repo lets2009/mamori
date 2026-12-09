@@ -48,6 +48,8 @@ net_vaccines: {}                      # 例: {cve-2026-98432-ipv4-tcp-options: o
 # ログインの総当たり対策
 login_paths: [/login, /wp-login.php]
 login_max_per_10min: 10
+# 1 つの IP から（User-Agent を変えても）10 分に送れる数。書かなければ上の 3 倍
+# login_max_per_10min_ip: 30
 login_surge_per_min: 60
 
 # 自分で足す決まり（上から順に見る）

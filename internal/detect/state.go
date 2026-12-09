@@ -59,11 +59,72 @@ type Store struct {
 	mu   sync.Mutex
 	m    map[string]*Client
 	bans map[string]time.Time
+	ips  map[string]*ipRec
 	max  int
 }
 
+// ipRec は IP ごとに数えるもの。相手は IP＋User-Agent で分けているので、User-Agent を変えるだけで
+// 数え直しにならないよう、はっきりした攻撃で止めた回数とログインの送信だけは IP でも数える。
+// （回遊などの弱い理由は IP では数えない。1 つの IP を大勢で使う回線の人を巻き込まないため）
+type ipRec struct {
+	strongBlocks []time.Time
+	loginPosts   []time.Time
+	lastSeen     time.Time
+}
+
+const loginWindow = 10 * time.Minute
+
 func NewStore(max int) *Store {
-	return &Store{m: map[string]*Client{}, bans: map[string]time.Time{}, max: max}
+	return &Store{m: map[string]*Client{}, bans: map[string]time.Time{}, ips: map[string]*ipRec{}, max: max}
+}
+
+func (s *Store) ipRecLocked(ip string, now time.Time) *ipRec {
+	r, ok := s.ips[ip]
+	if !ok {
+		r = &ipRec{}
+		if len(s.ips) < s.max {
+			s.ips[ip] = r
+		}
+	}
+	r.lastSeen = now
+	return r
+}
+
+func within(ts []time.Time, now time.Time, d time.Duration) []time.Time {
+	kept := ts[:0]
+	for _, t := range ts {
+		if now.Sub(t) < d {
+			kept = append(kept, t)
+		}
+	}
+	return kept
+}
+
+// AddStrongBlock は、この IP をはっきりした攻撃で止めた回数（直近 blockMemory の間）を 1 つ増やして返す。
+func (s *Store) AddStrongBlock(ip string, now time.Time) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.ipRecLocked(ip, now)
+	r.strongBlocks = append(within(r.strongBlocks, now, blockMemory), now)
+	return len(r.strongBlocks)
+}
+
+// ResetStrongBlocks は締め出したあと、数え直しにする。
+func (s *Store) ResetStrongBlocks(ip string) {
+	s.mu.Lock()
+	if r, ok := s.ips[ip]; ok {
+		r.strongBlocks = r.strongBlocks[:0]
+	}
+	s.mu.Unlock()
+}
+
+// AddLogin は、この IP からのログインの送信（直近 10 分）を 1 つ増やして返す。
+func (s *Store) AddLogin(ip string, now time.Time) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.ipRecLocked(ip, now)
+	r.loginPosts = append(within(r.loginPosts, now, loginWindow), now)
+	return len(r.loginPosts)
 }
 
 func (s *Store) Get(ip, ua string, now time.Time) *Client {
@@ -145,6 +206,11 @@ func (s *Store) Sweep(now time.Time) {
 	for ip, t := range s.bans {
 		if !t.After(now) {
 			delete(s.bans, ip)
+		}
+	}
+	for ip, r := range s.ips {
+		if now.Sub(r.lastSeen) > clientIdle {
+			delete(s.ips, ip)
 		}
 	}
 	s.mu.Unlock()
