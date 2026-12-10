@@ -633,3 +633,17 @@ func TestCleanedPathsKeepLinkedBrowsingWorking(t *testing.T) {
 		e.Observe(c, "example.com", p, 200, true, nil, d.Total)
 	}
 }
+
+// 深い階層の設定・鍵・リポジトリの置き場も、探りとして 1 回で止める。ふつうのページは巻き込まない。
+func TestDeepProbePaths(t *testing.T) {
+	for _, p := range []string{"/api/.env", "/src/.env", "/app/.env.production", "/shop/.git/config", "/a/b/.aws/credentials", "/x/.ssh/id_rsa"} {
+		if !IsHardProbe(p) {
+			t.Errorf("%s は探りのはず", p)
+		}
+	}
+	for _, p := range []string{"/", "/2026/12/10/article/", "/environment/", "/blog/git-tips/", "/.well-known/security.txt", "/wp-content/uploads/a.png", "/news/aws.html"} {
+		if IsHardProbe(p) {
+			t.Errorf("%s は探りではない", p)
+		}
+	}
+}

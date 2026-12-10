@@ -326,3 +326,39 @@ func TestRulesMatchOnCleanedPath(t *testing.T) {
 		t.Errorf("//_ignition//execute-solution: ワクチンで止めるはず: %+v", res.Hits)
 	}
 }
+
+// 「通す」決まりの path_regex は、形をそろえたパスだけで比べる（/../ を挟んで通す決まりに当てられない）。
+// 「止める」決まり・ワクチンの path_regex は、届いたままの形でも当たる（今までどおり）。
+func TestAllowRegexMatchesOnlyCleanedPath(t *testing.T) {
+	var user []*Rule
+	if err := yaml.Unmarshal([]byte(`
+- id: static-allow
+  name: 静的ファイルは通す
+  path_regex: '^/static/'
+  action: allow
+- id: raw-block
+  name: 届いたままの形で止める
+  path_regex: '/\.\./'
+  action: block
+`), &user); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(user, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(p string) Result {
+		r := httptest.NewRequest("GET", "http://example.com/", nil)
+		r.URL.Path = p
+		return s.Check(&Req{R: r, IP: net.ParseIP("203.0.113.9"), Host: "example.com"})
+	}
+	if res := check("/static/app.css"); !res.Allow {
+		t.Error("/static/app.css は通す決まりに当たるはず")
+	}
+	if res := check("/static/../admin/users"); res.Allow {
+		t.Error("/static/../admin/users は通す決まりに当たってはいけない")
+	}
+	if res := check("/x/../admin/users"); !res.Block {
+		t.Error("止める決まりの path_regex は、届いたままの形でも当たるはず")
+	}
+}

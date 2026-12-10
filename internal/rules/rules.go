@@ -141,6 +141,9 @@ type Req struct {
 	Body []byte // 先頭だけ（読まなかったときは nil）
 
 	clean string // 形をそろえたパス（最初に使うときに作る）
+	// cleanOnly は「通す」決まりを照合している間だけ true：path_regex を、そろえた形だけで比べる
+	// （/static/../admin/ のような書き方で、通す決まりに当たらないように）
+	cleanOnly bool
 }
 
 // cleanPath は判定用に形をそろえたパス（// ・/./・/../・;〜 を解いたもの）。
@@ -220,7 +223,7 @@ func (c *Cond) match(q *Req) bool {
 	if c.PathPrefix != "" && !hasPathPrefix(p, c.PathPrefix) {
 		return false
 	}
-	if cc.path != nil && !cc.path.MatchString(p) && !cc.path.MatchString(r.URL.Path) {
+	if cc.path != nil && !cc.path.MatchString(p) && (q.cleanOnly || !cc.path.MatchString(r.URL.Path)) {
 		return false
 	}
 	if cc.raw != nil && !cc.raw.MatchString(r.RequestURI) {
@@ -352,6 +355,8 @@ func (r *Rule) needsBody() bool {
 }
 
 func (r *Rule) match(q *Req) bool {
+	q.cleanOnly = r.act() == Allow
+	defer func() { q.cleanOnly = false }()
 	if r.Cond.match(q) {
 		return true
 	}

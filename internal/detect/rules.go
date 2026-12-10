@@ -127,6 +127,9 @@ var hardProbes = []string{
 	"/debug/default/view", "/owa/auth/x.js", "/remote/fgt_lang", "/geoserver", "/druid/index.html",
 }
 
+// どの階層にあっても正当な用途が無いもの（前に / が付く区切りの頭で比べる）
+var deepProbes = []string{"/.env", "/.git/", "/.aws/", "/.ssh/", "/.svn/", "/.hg/"}
+
 var hardProbeSuffixes = []string{".bak", ".old", ".orig", ".swp", ".sql", ".sql.gz", ".tar.gz", ".zip", ".7z", ".rar", "~"}
 
 // サイトによっては正当（WordPress なら wp-login.php など）。普通にあるページでなければ探り。
@@ -163,6 +166,12 @@ func IsHardProbe(p string) bool {
 		return true
 	}
 	lp := strings.ToLower(p)
+	// 設定・鍵・リポジトリの置き場は、どの階層にあっても探り（/api/.env・/src/.git/config など）
+	for _, x := range deepProbes {
+		if strings.Contains(lp, x) {
+			return true
+		}
+	}
 	for _, x := range hardProbeSuffixes {
 		if strings.HasSuffix(lp, x) {
 			return true
