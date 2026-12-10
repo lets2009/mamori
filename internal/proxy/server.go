@@ -22,6 +22,7 @@ import (
 	"mamori/internal/config"
 	"mamori/internal/detect"
 	"mamori/internal/netvac"
+	"mamori/internal/pathnorm"
 	"mamori/internal/rules"
 )
 
@@ -213,6 +214,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		body, _ = io.ReadAll(io.LimitReader(orig, int64(s.cfg.BodyScanKB)<<10))
 		r.Body = readCloser{io.MultiReader(bytes.NewReader(body), orig), orig}
 	}
+	cleanPath := pathnorm.Clean(r.URL.Path) // 判定用（後ろへ送るパスは変えない）
 	rr := s.rules.Check(&rules.Req{R: r, IP: net.ParseIP(ip), Host: host, Body: body})
 	var extra []detect.Signal
 	for _, h := range rr.Hits {
@@ -235,7 +237,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// robots.txt・サイトマップなどは、はっきりした攻撃でなければ止めない（ロボットがサイトの決まりを読めるように）。
 	// 画像・CSS・JS・フォントも同じ：確認画面は画像では動かず、ブラウザが裏で取る画像（サイトのアイコンなど）は
 	// ヘッダーが少なく点数が付きやすい（12/09 本番で Edge の人のアイコンを止めていた）。部品を取るだけでは害は無い。
-	if d.Block && !d.Strong && !rr.Block && !d.Banned && (detect.IsCrawlControlPath(r.URL.Path) || detect.IsAssetPath(r.URL.Path)) {
+	if d.Block && !d.Strong && !rr.Block && !d.Banned && (detect.IsCrawlControlPath(cleanPath) || detect.IsAssetPath(cleanPath)) {
 		d.Block, d.NewBan = false, false
 	}
 	action := "allow"
@@ -283,7 +285,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rc := &reqCtx{ip: ip, client: client, host: host, path: r.URL.Path, total: d.Total, tls: secure}
+	rc := &reqCtx{ip: ip, client: client, host: host, path: cleanPath, total: d.Total, tls: secure}
 	rec := &statusRecorder{ResponseWriter: w, status: 200}
 	rp.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), ctxKey{}, rc)))
 

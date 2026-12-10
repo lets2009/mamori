@@ -570,3 +570,66 @@ func TestSweepForgetsIdleIPRecords(t *testing.T) {
 		t.Fatalf("来なくなった IP の記録は捨てる: %d", len(s.ips))
 	}
 }
+
+// //.env・/./.env のように書いても、探りとして 1 回で止める。
+func TestProbeWithOddSlashesIsStillAProbe(t *testing.T) {
+	for _, p := range []string{"//.env", "/./.env", "/x/../.env", "/.env;a"} {
+		e, _ := newTestEngine(nil)
+		r := chromeReq("/", "document")
+		r.URL.Path = p
+		d, _ := eval(e, r, "203.0.113.72", realChromeTLS)
+		probe := false
+		for _, s := range d.Signals {
+			probe = probe || s.Name == "probe_path"
+		}
+		if !probe || !d.Block {
+			t.Errorf("%s: 探りとして止めるはず: %+v", p, d)
+		}
+	}
+}
+
+// ログインの送信先は、// や末尾の / を付けても、ログインの送信として数える。
+func TestLoginPathVariantsAreCounted(t *testing.T) {
+	for _, p := range []string{"/admins/login", "//admins/login", "/admins/login/", "/./admins/login", "/admins//login"} {
+		e, _ := loginEngine()
+		r := loginPost(true)
+		r.URL.Path = p
+		d, _ := eval(e, r, "203.0.113.61", realChromeTLS)
+		cold := false
+		for _, s := range d.Signals {
+			cold = cold || s.Name == "login_cold"
+		}
+		if !cold { // ログイン画面を見せていない相手からの送信＝ログインの送信先だと分かっている
+			t.Errorf("%s: ログインの送信として数えるはず: %+v", p, d.Signals)
+		}
+	}
+	e, _ := loginEngine()
+	r := loginPost(true)
+	r.URL.Path = "/admins/login-help"
+	if d, _ := eval(e, r, "203.0.113.62", realChromeTLS); len(d.Signals) != 0 {
+		for _, s := range d.Signals {
+			if s.Name == "login_cold" {
+				t.Errorf("/admins/login-help はログインの送信先ではない: %+v", d.Signals)
+			}
+		}
+	}
+}
+
+// ふつうの閲覧は、形をそろえても今までどおり（見せたリンクをたどる人を止めない）。
+func TestCleanedPathsKeepLinkedBrowsingWorking(t *testing.T) {
+	e, clk := newTestEngine(nil)
+	links := []string{"/a/1/", "/b;v=2/page", "/c//d"}
+	d, c := eval(e, chromeReq("/", "document"), "203.0.113.73", realChromeTLS)
+	e.Observe(c, "example.com", "/", 200, true, append([]string(nil), links...), d.Total)
+	for _, p := range links {
+		clk.add(3 * time.Second)
+		r := chromeReq("/", "document")
+		r.URL.Path = p
+		r.Header.Set("Referer", "https://example.com/")
+		d, c = eval(e, r, "203.0.113.73", realChromeTLS)
+		if d.Block || d.Total != 0 {
+			t.Errorf("%s: 見せたリンクなのに点数が付いた: %+v", p, d)
+		}
+		e.Observe(c, "example.com", p, 200, true, nil, d.Total)
+	}
+}

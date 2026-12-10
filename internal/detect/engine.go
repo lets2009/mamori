@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mamori/internal/pathnorm"
 	"math"
 	"net"
 	"net/http"
@@ -219,10 +220,8 @@ func (e *Engine) Evaluate(in Input) (Decision, *Client) {
 	if clientBanned {
 		return Decision{Banned: true, Block: true, BanScope: "client"}, nil
 	}
-	path := r.URL.Path
-	if path == "" {
-		path = "/"
-	}
+	// 判定には形をそろえたパスを使う（//wp-login.php や /./admin/ と書いて照合から外れるのを防ぐ）
+	path := pathnorm.Clean(r.URL.Path)
 
 	if sfx := ClaimedGoodBot(uaStr); sfx != nil && e.opt.VerifyGoodBots {
 		if e.bots.Verify(in.IP, sfx, now) {
@@ -272,6 +271,17 @@ func (e *Engine) Evaluate(in Input) (Decision, *Client) {
 // 取りに来る。これを締め出しに数えると、他人を締め出させることができてしまう。
 func isCrossSite(r *http.Request) bool {
 	return r.Header.Get("Sec-Fetch-Site") == "cross-site"
+}
+
+// isLoginPath はログインの送信先か。末尾の / の有無は区別しない（/login/ と書いて数えられないのを防ぐ）。
+func (e *Engine) isLoginPath(path string) bool {
+	if slices.Contains(e.opt.LoginPaths, path) {
+		return true
+	}
+	if t := strings.TrimSuffix(path, "/"); t != path && t != "" {
+		return slices.Contains(e.opt.LoginPaths, t)
+	}
+	return slices.Contains(e.opt.LoginPaths, path+"/")
 }
 
 // signalGroup は理由がどの守り（Switches）に属するか。
@@ -418,7 +428,7 @@ func (e *Engine) behaviorSignals(c *Client, in Input, path string, now time.Time
 	softOK := nav && !isAssetPath(path)
 	if IsHardProbe(path) {
 		add("probe_path", 12) // 正当な用途の無い場所（/.env など）は 1 回で止める
-	} else if softOK && hasSegmentPrefixFold(path, softProbes) && !known && !slices.Contains(e.opt.LoginPaths, path) &&
+	} else if softOK && hasSegmentPrefixFold(path, softProbes) && !known && !e.isLoginPath(path) &&
 		!(e.known.IsWordPress(in.Host) && isWordPressPath(path)) {
 		add("admin_probe", 6)
 	}
@@ -450,7 +460,7 @@ func (e *Engine) behaviorSignals(c *Client, in Input, path string, now time.Time
 		add("post_cold", 4)
 	}
 
-	if r.Method == "POST" && slices.Contains(e.opt.LoginPaths, path) {
+	if r.Method == "POST" && e.isLoginPath(path) {
 		// ログイン画面（そのフォームの送信先）を見せていない相手が、いきなりログインを送ってくる。
 		// 分散した総当たりはこの形になる。サイト全体でログイン送信が急に増えているときは即座に止める。
 		surge := e.opt.LoginSurgePerMin > 0 && e.login.add(now) >= e.opt.LoginSurgePerMin
@@ -534,8 +544,9 @@ func (e *Engine) Observe(c *Client, host, path string, status int, isHTML bool, 
 	if c == nil { // 締め出し中・許可した相手は記録しない
 		return
 	}
-	if path == "" {
-		path = "/"
+	path = pathnorm.Clean(path)
+	for i, l := range links {
+		links[i] = pathnorm.Clean(l)
 	}
 	c.mu.Lock()
 	for i := len(c.recent) - 1; i >= 0; i-- {

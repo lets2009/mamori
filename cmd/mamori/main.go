@@ -207,16 +207,20 @@ func main() {
 	if cfg.AdminListen != "" {
 		as := &http.Server{Addr: cfg.AdminListen, Handler: proxy.AdminHandler(srv, eng), ReadHeaderTimeout: 10 * time.Second}
 		servers = append(servers, as)
-		go func() { errc <- as.ListenAndServe() }()
+		// 管理画面を開けなくても（起動直後で Tailscale のアドレスがまだ無い・ポートが使用中など）、
+		// 公開側は止めない。開けるまでやり直す。
+		go serveWithRetry(ctx, "管理画面", as.ListenAndServe, 10*time.Second)
 		log.Printf("管理画面 http://%s/", cfg.AdminListen)
 	}
 	log.Printf("mamori %s 起動（動作: %s）", version, srv.Mode())
 
+	exit := 0
 	select {
 	case <-ctx.Done():
 	case err := <-errc:
 		if !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("停止: %v", err)
+			exit = 1 // 公開側の待ち受けが落ちた：異常終了にして、再起動の仕組み（systemd・Docker）に任せる
 		}
 	}
 	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -224,7 +228,23 @@ func main() {
 	for _, s := range servers {
 		s.Shutdown(sctx)
 	}
-	os.Exit(0)
+	os.Exit(exit)
+}
+
+// serveWithRetry は serve（ListenAndServe など）が失敗しても、止められるまで wait おきにやり直す。
+func serveWithRetry(ctx context.Context, name string, serve func() error, wait time.Duration) {
+	for {
+		err := serve()
+		if errors.Is(err, http.ErrServerClosed) || ctx.Err() != nil {
+			return
+		}
+		log.Printf("%sを開けません（%v）。%s後にやり直します", name, err, wait)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
 }
 
 // redirectHTTPS は証明書の更新（/.well-known/acme-challenge/）だけ通し、ほかは HTTPS へ移す。

@@ -201,6 +201,8 @@ rules:
 
 使える条件：`hosts`・`methods`・`path`（完全一致）・`path_prefix`・`path_regex`・`raw_regex`（届いたままの URI）・`query_regex`・`ua_regex`・`headers`（名前→正規表現、"" はあるだけ）・`any_header_regex`・`content_type`・`body_regex`（本文の先頭 `body_scan_kb` まで）・`cidrs`・`not_cidrs`。書いた条件はすべて満たす必要があり、`any:` に並べるとどれか 1 つで当たります。
 
+`path`・`path_prefix` は、形をそろえたパスで比べます（`//admin/`・`/./admin/`・`/x/../admin/`・`/admin;a=1/` はどれも `/admin/` として扱う。後ろの Web サーバーが同じようにまとめるため）。`path_regex` は、そろえた形と届いたままの形の両方で比べます。大文字・小文字は区別します。後ろへ送る URL は書き換えません。
+
 `allow` は「その場所は mamori の検査をしない」という意味です。外部サービスからの通知（Webhook）など、ブラウザでない相手が来る場所に使います。
 
 ## そのほかの守り

@@ -279,3 +279,50 @@ func TestBadConfigIsRejected(t *testing.T) {
 		t.Error("壊れた正規表現は誤りにする")
 	}
 }
+
+// // ・/./・;〜 と書いて「止める」決まりから外れたり、/../ で「通す」決まりに当たったりしない。
+func TestRulesMatchOnCleanedPath(t *testing.T) {
+	var user []*Rule
+	if err := yaml.Unmarshal([]byte(`
+- id: admin-internal
+  name: 管理画面は社内だけ
+  path_prefix: /admin
+  not_cidrs: [100.64.0.0/10]
+  action: block
+- id: static-allow
+  name: 静的ファイルは通す
+  path_prefix: /static
+  action: allow
+- id: webhook
+  name: 決済の通知は通す
+  path: /stripe/webhook
+  action: allow
+`), &user); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(user, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"//admin/", "/./admin/users", "/admin//users", "/x/../admin/", "/admin;a=1/users", "/static/../admin/users", "/static/..;/admin/users"} {
+		r := httptest.NewRequest("GET", "http://example.com/", nil)
+		r.URL.Path = target // httptest は // で始まるパスをホストと読むので、直接入れる
+		res := s.Check(&Req{R: r, IP: net.ParseIP("203.0.113.9"), Host: "example.com"})
+		if !res.Block || res.Allow {
+			t.Errorf("%s: 管理画面の決まりで止めるはず（block=%v allow=%v）", target, res.Block, res.Allow)
+		}
+	}
+	for _, target := range []string{"/static/app.css", "/static//app.css", "/stripe/./webhook"} {
+		r := httptest.NewRequest("GET", "http://example.com/", nil)
+		r.URL.Path = target
+		if res := s.Check(&Req{R: r, IP: net.ParseIP("203.0.113.9"), Host: "example.com"}); !res.Allow {
+			t.Errorf("%s: 通す決まりに当たるはず", target)
+		}
+	}
+	// ワクチンの path_regex は、形をそろえた後でも当たる
+	r := httptest.NewRequest("POST", "http://example.com/", nil)
+	r.URL.Path = "//_ignition//execute-solution"
+	if res := s.Check(&Req{R: r, IP: net.ParseIP("203.0.113.9"), Host: "example.com"}); !res.Block {
+		t.Errorf("//_ignition//execute-solution: ワクチンで止めるはず: %+v", res.Hits)
+	}
+}

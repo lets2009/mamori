@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"mamori/internal/pathnorm"
 	"mime"
 	"net"
 	"net/http"
@@ -138,6 +139,16 @@ type Req struct {
 	IP   net.IP
 	Host string // 小文字・ポートなし
 	Body []byte // 先頭だけ（読まなかったときは nil）
+
+	clean string // 形をそろえたパス（最初に使うときに作る）
+}
+
+// cleanPath は判定用に形をそろえたパス（// ・/./・/../・;〜 を解いたもの）。
+func (q *Req) cleanPath() string {
+	if q.clean == "" {
+		q.clean = pathnorm.Clean(q.R.URL.Path)
+	}
+	return q.clean
 }
 
 func inNets(ip net.IP, nets []*net.IPNet) bool {
@@ -200,14 +211,16 @@ func (c *Cond) match(q *Req) bool {
 	if len(c.Methods) > 0 && !slices.Contains(c.Methods, r.Method) {
 		return false
 	}
-	p := r.URL.Path
+	// path・path_prefix は形をそろえたパスで比べる（//admin/ や /static/../admin/ で外れない・当たらないように）。
+	// path_regex は攻撃の書き方を見つけるのに使うので、届いたままの形でも比べる。
+	p := q.cleanPath()
 	if c.Path != "" && p != c.Path {
 		return false
 	}
 	if c.PathPrefix != "" && !hasPathPrefix(p, c.PathPrefix) {
 		return false
 	}
-	if cc.path != nil && !cc.path.MatchString(p) {
+	if cc.path != nil && !cc.path.MatchString(p) && !cc.path.MatchString(r.URL.Path) {
 		return false
 	}
 	if cc.raw != nil && !cc.raw.MatchString(r.RequestURI) {
