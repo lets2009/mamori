@@ -251,4 +251,4 @@ go build -o mamori ./cmd/mamori
 - これから：軽い確認画面（止める代わりに JavaScript で人か確かめる）、複数台での締め出しの共有、`X-Forwarded-For` を信じてよい前段（CDN）の設定。
 
 ## ライセンス
-Apache License 2.0（予定）
+Apache License 2.0（[LICENSE](LICENSE)）
